@@ -61,6 +61,11 @@ class StoreRunsTests(unittest.TestCase):
         w("d", "2026-12-10T00:00:00+00:00", "error", "d-err")
         w("d", "2026-12-11T00:00:00+00:00", "ok", "d-ok2")
 
+        # Source e: old ok, then a multi-row old failure streak; all of it is kept.
+        w("e", "2026-10-01T00:00:00+00:00", "ok", "e-ok")
+        w("e", "2026-10-02T00:00:00+00:00", "error", "e-err")
+        w("e", "2026-10-03T00:00:00+00:00", "blocked", "e-blk")
+
         streaks_before = self.store.get_failure_streaks()
         deleted = self.store.prune_source_runs(before=BEFORE)
         streaks_after = self.store.get_failure_streaks()
@@ -68,11 +73,12 @@ class StoreRunsTests(unittest.TestCase):
         remaining = {row[3] for row in self._rows()}
         self.assertEqual(
             remaining,
-            {"a-ok2", "a-err2", "b-ok2", "c-err2", "d-err", "d-ok2"},
+            {"a-ok2", "a-err2", "b-ok2", "c-err2", "d-err", "d-ok2", "e-ok", "e-err", "e-blk"},
         )
         # d-ok1 is old and not latest/last good (d-ok2 is the last good), so it goes.
-        self.assertEqual(deleted, 11 - 6)
+        self.assertEqual(deleted, 14 - 9)
         self.assertEqual(streaks_before, streaks_after)
+        self.assertEqual(len(streaks_after["e"]), 2)
         self.assertEqual(
             streaks_after["a"], [("2026-10-05T00:00:00+00:00", "error", "a-err2")]
         )

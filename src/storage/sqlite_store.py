@@ -304,22 +304,20 @@ class SQLiteStore:
     def prune_source_runs(self, before: str) -> int:
         """Delete source_runs rows older than `before`, returning how many were deleted.
 
-        Each source keeps its latest row and its last good row (the one
-        get_failure_streaks measures streaks from), whatever their age.
+        Each source keeps its last good row (the one get_failure_streaks measures
+        from) and every row after it, so the current failure streak and the latest
+        row are never pruned. A source with no good row keeps everything.
         """
         with self._connect() as connection:
             cursor = connection.execute(
                 """
                 DELETE FROM source_runs
                 WHERE run_at < ?
-                  AND id NOT IN (
-                      SELECT MAX(id) FROM source_runs GROUP BY source_site
-                  )
-                  AND id NOT IN (
-                      SELECT MAX(id) FROM source_runs
-                      WHERE status NOT IN ('blocked', 'error')
-                      GROUP BY source_site
-                  )
+                  AND id < COALESCE((
+                      SELECT MAX(good.id) FROM source_runs AS good
+                      WHERE good.source_site = source_runs.source_site
+                        AND good.status NOT IN ('blocked', 'error')
+                  ), 0)
                 """,
                 (before,),
             )
