@@ -6,6 +6,7 @@ from src.scrapers.base import BaseScraper
 from src.scrapers.sites.bpd_woningfonds import BpdWoningfondsScraper
 from src.scrapers.sites.ikwilhuren import IkwilhurenScraper
 from src.scrapers.sites.nrw_wonen import NRWonenScraper
+from src.scrapers.sites.interhouse import InterhouseScraper
 from src.scrapers.sites.rotsvast import RotsvastScraper
 from src.scrapers.sites.thehaguerealestate import TheHagueRealEstateScraper
 from src.scrapers.sites.vbent import VBentScraper
@@ -25,5 +26,6 @@ SOURCE_FACTORIES: dict[str, type[BaseScraper]] = {
     "vbent": VBentScraper,
     "bpd_woningfonds": BpdWoningfondsScraper,
     "ikwilhuren": IkwilhurenScraper,
+    "interhouse": InterhouseScraper,
     "rotsvast": RotsvastScraper,
 }
