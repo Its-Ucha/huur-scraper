@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from src.apply.base import ApplyContext, NeedsUserError
+from src.apply.base import ApplyContext, ApplyFailedError, NeedsUserError
 from src.apply.models import (
     AWAITING_USER,
     CANCELLED,
@@ -90,7 +90,9 @@ def run_application(
             return finish(SUBMISSION_UNKNOWN, UNKNOWN_DETAIL)
         if isinstance(error, NeedsUserError):
             return finish(AWAITING_USER, str(error))
-        return finish(FAILED, str(error) or f"Unexpected error ({type(error).__name__})")
+        if isinstance(error, ApplyFailedError) and str(error):
+            return finish(FAILED, str(error))
+        return finish(FAILED, f"Unexpected error ({type(error).__name__})")
 
     if dry_run:
         return finish(CANCELLED, "Dry run: nothing was sent", outcome.preview)

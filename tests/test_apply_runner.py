@@ -120,9 +120,10 @@ class RunnerTests(unittest.TestCase):
 
     def test_unexpected_error_before_checkpoint(self) -> None:
         adapter = FakeAdapter(make_settings())
-        adapter.apply = lambda ctx: (_ for _ in ()).throw(KeyError())
+        adapter.apply = lambda ctx: (_ for _ in ()).throw(RuntimeError("a@b.nl"))
         result = self.run_with(adapter)
-        self.assertEqual(result, ApplyResult(FAILED, "Unexpected error (KeyError)"))
+        self.assertEqual(result, ApplyResult(FAILED, "Unexpected error (RuntimeError)"))
+        self.assertNotIn("a@b.nl", self.apply.get_application(self.app.id).detail)
 
     def test_exception_after_checkpoint_is_unknown_and_not_retried(self) -> None:
         adapter = FakeAdapter(make_settings(), behaviour="fail_after")
