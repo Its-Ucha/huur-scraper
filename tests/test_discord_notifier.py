@@ -152,6 +152,11 @@ class ListingEmbedTests(unittest.TestCase):
         self.assertEqual(embed.footer.text, "Hard match · Applied")
         self.assertEqual(_fields(embed)["Price"], "€900")
 
+    def test_applied_note_replaces_footer_suffix(self) -> None:
+        mark = ListingMark(APPLIED, "2026-10-06T12:00:00+00:00")
+        embed = build_listing_embed(make_listing(), make_match(hard=True), mark, applied_note="Applied by bot")
+        self.assertEqual(embed.footer.text, "Hard match · Applied by bot")
+
     def test_not_interested_mark_collapses_embed(self) -> None:
         mark = ListingMark(NOT_INTERESTED, "2026-10-06T12:00:00+00:00")
         embed = build_listing_embed(make_listing(), make_match(), mark)
@@ -189,18 +194,18 @@ class DiscordNotifierTests(unittest.TestCase):
         self.assertEqual(mine.sent[0]["content"], "<@42>")
         self.assertIsInstance(mine.sent[0]["embed"], discord.Embed)
 
-    def test_view_factory_gets_listing_and_mark(self) -> None:
+    def test_view_factory_gets_listing_mark_and_profile(self) -> None:
         mine = FakeChannel(100)
         calls = []
 
-        def view_factory(listing, mark):
-            calls.append((listing.ref(), mark))
+        def view_factory(listing, mark, profile):
+            calls.append((listing.ref(), mark, profile))
             return "view"
 
         mark = ListingMark(APPLIED, "2026-10-06T12:00:00+00:00")
         notifier = DiscordNotifier(self.loop, resolver(mine), view_factory=view_factory)
         notifier.notify_listing(self.profile, make_listing(), make_match(), mark)
-        self.assertEqual(calls, [("alpha:1", mark)])
+        self.assertEqual(calls, [("alpha:1", mark, self.profile)])
         self.assertEqual(mine.sent[0]["view"], "view")
         self.assertEqual(mine.sent[0]["embed"].color, APPLIED_COLOR)
 

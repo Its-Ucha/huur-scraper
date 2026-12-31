@@ -68,7 +68,7 @@ Copy the token.
 ## 5) Check it works
 
 - Container logs (Portainer → Containers → huur-scraper → Logs) should show
-  `Synced 8 slash commands`, `Logged in as …`, `Scheduler started`, then a cycle about 30 s later.
+  `Synced 12 slash commands`, `Logged in as …`, `Scheduler started`, then a cycle about 30 s later.
 - In Discord: `/status`, `/profile`, `/listings`.
 - If the container keeps restarting, the logs start with `Config error: …` naming the
   variable to fix.
@@ -85,6 +85,8 @@ Copy the token.
 | `/status` | everyone | paused/running, next run, last result per source |
 | `/profiles` | control | everyone's profiles |
 | `/scrape [sources]` | control | run a cycle now (also while paused) |
+| `/applicant`, `/accounts`, `/applications` | allowed apply users | applicant details, linked email/site accounts, latest applications (see below) |
+| `/apply-adapters [enable]` | control | per-source apply state; re-enable a source that switched off |
 | `/pause`, `/resume` | control | stop/start scheduled scraping (survives redeploys) |
 | `/source-enable source:<name>` | control | re-enable a source that was disabled after repeated 403s or is cooling down after a 429 |
 
@@ -98,6 +100,58 @@ Source error messages (`[SOURCE_ERROR]`, `[SOURCE_BLOCKED]`) are posted once whe
 source starts failing, and `[SOURCE_RECOVERED]` once when it works again. A 429 puts the
 source in a cool-down (shown in `/status`). Two 403s in a row disable the source and post
 `[SOURCE_DISABLED]`; a control user brings it back with `/source-enable`.
+
+## Applying from Discord (optional)
+
+The Apply button on an alert can send the application for you. For now only The Hague Real
+Estate is wired up (an email from your Gmail to `info@thres.nl`). It is off by default, and
+the stack needs four variables to turn it on:
+
+| Variable | What |
+|---|---|
+| `APPLY_ENABLED` | `true` turns applying on. Default `false`. |
+| `APPLY_SECRET_KEY` | Key that encrypts the applicant details and the Gmail app password in the DB. Empty or invalid keeps applying off. |
+| `APPLY_USER_IDS` | Comma-separated Discord user ids allowed to apply. Empty means nobody. |
+| `APPLY_DRY_RUN` | `true` builds the application and shows a preview but sends nothing. Default `false`. |
+
+Generate the key once:
+
+```sh
+docker exec huur-scraper python -c "from src.apply.crypto import SecretBox; print(SecretBox.generate_key())"
+```
+
+Or locally: `.\.venv\Scripts\python.exe -c "from src.apply.crypto import SecretBox; print(SecretBox.generate_key())"`.
+
+Keep the key safe and don't change it. If you lose it or replace it, the stored applicant
+details and Gmail password can't be read any more. Enter them again with `/applicant` and
+`/accounts`.
+
+The Gmail account needs 2-Step Verification, then an app password (Google Account →
+Security → App passwords). Enter that app password in `/accounts`, not your normal password.
+
+The Apply button only appears on alerts posted after applying is on, only for The Hague Real
+Estate listings, and only in the channels of users in `APPLY_USER_IDS`. Older alerts never get
+it, and each listing is alerted once, so after enabling you may have to wait for a new The
+Hague Real Estate listing before you can press Apply.
+
+Recommended rollout:
+
+1. Set `APPLY_ENABLED=true`, `APPLY_DRY_RUN=true`, `APPLY_USER_IDS` and `APPLY_SECRET_KEY`,
+   then redeploy.
+2. Fill in `/applicant`, link Gmail in `/accounts`, and press Apply on a new The Hague Real
+   Estate alert. You get a "Dry run: nothing was sent" reply with a preview.
+3. When the preview reads right, set `APPLY_DRY_RUN=false` and redeploy.
+4. Send the first real application while watching: press Apply on a listing you actually want.
+   Check that the reply says "Applied", that the alert is restyled with "Applied by bot" and
+   pinned, and that the email is in your Gmail **Sent** folder.
+
+If the bot can't restore the apply queue at startup, ops gets `[APPLY_ERROR] startup reconcile
+failed; applying is off until restart`, the Apply buttons disappear and `/status` shows why.
+Redeploy or restart the container to try again.
+
+Other commands: `/applications` shows your latest applications; `/apply-adapters` (control)
+shows each source's apply state and re-enables one that switched itself off after 3 failures
+in a row.
 
 ## CLI inside the container
 

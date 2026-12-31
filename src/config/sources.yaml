@@ -4,6 +4,11 @@ sources:
     min_interval_seconds: 900
     max_retries: 2
     auto_disable_on_block: true
+    apply:
+      adapter: email
+      enabled: true
+      to: info@thres.nl
+      subject: "Inschrijving bezichtiging {address}"
   - name: wobeco
     mode: SCRAPE
     min_interval_seconds: 900

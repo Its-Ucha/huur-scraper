@@ -5,6 +5,9 @@ import logging
 import discord
 from discord import app_commands
 
+from src.bot.account_views import accounts_panel_message
+from src.bot.applicant_views import applicant_panel_message
+from src.bot.apply_embeds import build_applications_embed, format_adapter_status
 from src.bot.checks import is_control_user, parse_sources
 from src.bot.client import CycleBusyError, HuurBot
 from src.bot.embeds import (
@@ -104,6 +107,7 @@ def register_commands(bot: HuurBot) -> None:
             rows,
             (active, len(profiles)),
             source_states=source_states,
+            apply_line=bot.apply_status_line(),
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
@@ -199,3 +203,73 @@ def register_commands(bot: HuurBot) -> None:
 
         message = await asyncio.to_thread(apply)
         await interaction.followup.send(message, ephemeral=True)
+
+    async def apply_profile(interaction: discord.Interaction):
+        """Shared gate for the apply commands; returns the profile, or None after replying."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        reason = bot.apply_service.disabled_reason()
+        if reason is not None:
+            await interaction.followup.send(reason, ephemeral=True)
+            return None
+        if not bot.apply_service.user_allowed(interaction.user.id):
+            await interaction.followup.send("Applying isn't switched on for you.", ephemeral=True)
+            return None
+        profile = await asyncio.to_thread(bot.store.get_profile, interaction.user.id)
+        if profile is None:
+            await interaction.followup.send(embed=build_no_profile_embed(), ephemeral=True)
+            return None
+        return profile
+
+    @tree.command(name="applicant", description="Set the details used when applying for you")
+    async def applicant(interaction: discord.Interaction) -> None:
+        profile = await apply_profile(interaction)
+        if profile is None:
+            return
+        details = await asyncio.to_thread(bot.apply_store.get_applicant, profile.id)
+        linked = await asyncio.to_thread(bot.apply_store.account_sites, profile.id)
+        await interaction.followup.send(
+            ephemeral=True, **applicant_panel_message(bot, profile, details, linked)
+        )
+
+    @tree.command(name="accounts", description="Link the email and site accounts used when applying")
+    async def accounts(interaction: discord.Interaction) -> None:
+        profile = await apply_profile(interaction)
+        if profile is None:
+            return
+        linked = await asyncio.to_thread(bot.apply_store.account_sites, profile.id)
+        await interaction.followup.send(ephemeral=True, **accounts_panel_message(bot, profile, linked))
+
+    @tree.command(name="applications", description="Show your latest applications")
+    async def applications(interaction: discord.Interaction) -> None:
+        profile = await apply_profile(interaction)
+        if profile is None:
+            return
+        apps = await asyncio.to_thread(bot.apply_store.list_applications, profile.id, 10)
+        rows = []
+        for application in apps:
+            listing = await asyncio.to_thread(bot.store.get_latest_listing, application.listing_ref)
+            title = listing.title if listing is not None and listing.title else application.listing_ref
+            rows.append((application, title))
+        await interaction.followup.send(embed=build_applications_embed(rows), ephemeral=True)
+
+    @tree.command(name="apply-adapters", description="Show or re-enable the apply adapters")
+    @app_commands.describe(enable="Source to re-enable after it was switched off automatically")
+    async def apply_adapters(interaction: discord.Interaction, enable: str = "") -> None:
+        if not await ensure_control(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        service = bot.apply_service
+        source = enable.strip()
+        if not source:
+            rows = await asyncio.to_thread(service.status_rows)
+            await interaction.followup.send(format_adapter_status(rows), ephemeral=True)
+            return
+        known = service.configured_sources()
+        if source not in known:
+            await interaction.followup.send(
+                f"Unknown source. Known: {', '.join(known) or 'none'}", ephemeral=True
+            )
+            return
+        await asyncio.to_thread(service.enable, source)
+        logger.info("Apply re-enabled for source=%s by user=%s", source, interaction.user.id)
+        await interaction.followup.send(f"Re-enabled applying for {source}.", ephemeral=True)

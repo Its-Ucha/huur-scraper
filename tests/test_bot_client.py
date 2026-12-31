@@ -10,6 +10,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.apply.base import AdapterOutcome, ApplyAdapter
+from src.apply.config import ApplyConfig
+from src.apply.crypto import SecretBox
+from src.apply.models import QUEUED, SUBMISSION_UNKNOWN, SUBMITTING, SUBMITTED, ApplyResult
+from src.apply.runner import NOT_FOUND_DETAIL, NOT_QUEUED_DETAIL
 from src.bot.client import LISTINGS_CLEARED_AT_KEY, CycleBusyError, HuurBot
 from src.notify.dispatch import DispatchSummary, stale_window
 from src.scrapers.factories import REGISTRY_FILE
@@ -17,7 +22,7 @@ from src.scrapers.registry import load_source_policies, slowest_scrape_interval_
 from src.scrapers.runner import RunSummary, SourceResult
 from src.scrapers.scope import SearchScope
 from src.storage.sqlite_store import SQLiteStore
-from tests.helpers import RecordingNotifier, make_settings
+from tests.helpers import RecordingNotifier, make_listing, make_profile, make_settings
 
 
 class HuurBotCycleTests(unittest.IsolatedAsyncioTestCase):
@@ -272,6 +277,174 @@ class HuurBotClearTests(unittest.IsolatedAsyncioTestCase):
         self.store.set_state(LISTINGS_CLEARED_AT_KEY, utc(1, 12).isoformat())
         await bot.clear_tick(utc(5, 12))
         self.channel.purge.assert_not_called()
+
+
+class DummyAdapter(ApplyAdapter):
+    name = "dummy"
+    account_site = None
+    required_fields = frozenset()
+
+    def apply(self, ctx):
+        return AdapterOutcome("ok")
+
+
+class HuurBotApplyTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.store = SQLiteStore(Path(self.tmp.name) / "bot.db")
+
+    async def asyncTearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def make_bot(self, apply_enabled=False, users=(), dry_run=False, apply_block=False) -> HuurBot:
+        key = SecretBox.generate_key() if apply_enabled else ""
+        settings = make_settings(
+            discord_guild_id=1, apply_enabled=apply_enabled, apply_secret_key=key,
+            apply_user_ids=list(users), apply_dry_run=dry_run,
+        )
+        bot = HuurBot(settings, self.store)
+        bot.notifier = RecordingNotifier()
+        if apply_block:
+            # sources.yaml has no apply block yet, so inject one.
+            bot.apply_service.configs = {"thehaguerealestate": ApplyConfig("thehaguerealestate", "dummy", True, {})}
+            bot.apply_service.factories = {"dummy": DummyAdapter}
+        return bot
+
+    def make_application(self, bot: HuurBot, state: str = QUEUED):
+        profile = self.store.create_profile(
+            owner_user_id=42, channel_id=100, max_rent_eur=1000, min_size_m2=40,
+            preferred_bedrooms=2, allow_close_match=True, municipalities=("delft",),
+        )
+        self.store.upsert_listing(make_listing())
+        application, _ = bot.apply_store.create_application(profile.id, "alpha:1", "k", "dummy", 5)
+        if state != QUEUED:
+            bot.apply_store.transition(application.id, SUBMITTING)
+        return application
+
+    def test_apply_off_by_default_keeps_bot_unchanged(self) -> None:
+        bot = self.make_bot()
+        self.assertFalse(bot.apply_service.enabled)
+        self.assertIsNone(bot.apply_store)
+
+    def test_listing_view_uses_service_availability(self) -> None:
+        bot = self.make_bot(apply_enabled=True, users=[42], apply_block=True)
+        view = bot.listing_view(
+            make_listing(source_site="thehaguerealestate"), None, make_profile(owner_user_id=42)
+        )
+        self.assertEqual(view.children[0].custom_id, "ls:apply:thehaguerealestate:1")
+        self.assertEqual(len(bot.listing_view(make_listing(), None, make_profile(owner_user_id=7)).children), 2)
+
+    def test_apply_status_line(self) -> None:
+        off = self.make_bot()
+        self.assertEqual(off.apply_status_line(), "Off · Applying is switched off (APPLY_ENABLED)")
+        on = self.make_bot(apply_enabled=True)
+        on.apply_worker.enqueue(1)
+        self.assertEqual(on.apply_status_line(), "On · queue 1")
+        dry = self.make_bot(apply_enabled=True, dry_run=True)
+        self.assertEqual(dry.apply_status_line(), "Dry run · queue 0")
+
+    async def test_on_ready_reconciles_before_starting_worker(self) -> None:
+        bot = self.make_bot(apply_enabled=True, apply_block=True)
+        unknown = self.make_application(bot, state=SUBMITTING)
+        queued, _ = bot.apply_store.create_application(
+            unknown.profile_id, "alpha:2", "k2", "dummy", 6
+        )
+        order: list[str] = []
+        bot.apply_worker.enqueue = lambda application_id: order.append(f"enqueue:{application_id}")
+        bot.apply_worker.start = lambda: order.append("start")
+        posted: list[tuple[int, ApplyResult]] = []
+
+        async def fake_post(_bot, application_id, result):
+            order.append("post")
+            posted.append((application_id, result))
+
+        with patch("src.bot.client.post_apply_result", side_effect=fake_post), \
+                patch("src.bot.client.seed_profile_from_settings"), \
+                patch.object(bot, "_resolve_ops_channel", AsyncMock(return_value=None)), \
+                patch("src.bot.client.DiscordNotifier") as notifier_cls:
+            bot.scrape_loop.start = MagicMock()
+            await bot.on_ready()
+        self.assertIs(bot.notifier, notifier_cls.return_value)
+        self.assertEqual(order, ["post", f"enqueue:{queued.id}", "start"])
+        self.assertEqual(posted[0][0], unknown.id)
+        self.assertEqual(posted[0][1].state, SUBMISSION_UNKNOWN)
+        self.assertEqual(posted[0][1].detail, "Bot restarted while sending; check the site")
+
+    async def test_failing_unknown_post_does_not_stop_startup(self) -> None:
+        bot = self.make_bot(apply_enabled=True, apply_block=True)
+        first = self.make_application(bot, state=SUBMITTING)
+        second, _ = bot.apply_store.create_application(first.profile_id, "alpha:2", "k2", "dummy", 6)
+        bot.apply_store.transition(second.id, SUBMITTING)
+        calls: list[int] = []
+
+        async def flaky(_bot, application_id, result):
+            calls.append(application_id)
+            raise RuntimeError("discord down")
+
+        bot.apply_worker.start = MagicMock()
+        with patch("src.bot.client.post_apply_result", side_effect=flaky):
+            with self.assertLogs("src.bot.client", level="ERROR"):
+                await bot.start_apply()
+        self.assertEqual(calls, [first.id, second.id])
+        bot.apply_worker.start.assert_called_once()
+
+    def test_malformed_apply_block_does_not_stop_the_bot_when_off(self) -> None:
+        path = Path(self.tmp.name) / "sources.yaml"
+        for text in ("sources:\n  - {name: a, apply: {enabled: true}}\n",
+                     "sources:\n  - {name: a, apply: email}\n",
+                     "sources:\n"):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                with patch("src.apply.service.REGISTRY_FILE", path):
+                    bot = self.make_bot()
+                self.assertFalse(bot.apply_service.enabled)
+                self.assertIsNone(bot.apply_store)
+
+    async def test_failed_reconcile_switches_applying_off_and_tells_ops(self) -> None:
+        bot = self.make_bot(apply_enabled=True, users=[42], apply_block=True)
+        self.assertTrue(bot.apply_service.available("thehaguerealestate", 42))
+        ops_threads: list[threading.Thread] = []
+        original_notify = bot.notifier.notify_ops
+
+        def notify_ops(text, mention_user_ids=()):
+            ops_threads.append(threading.current_thread())
+            original_notify(text, mention_user_ids)
+
+        bot.notifier.notify_ops = notify_ops
+        bot.apply_store.reconcile_on_start = MagicMock(side_effect=sqlite3.OperationalError("locked"))
+        bot.apply_worker.start = MagicMock()
+        with self.assertLogs("src.bot.client", level="ERROR"):
+            await bot.start_apply()
+        bot.apply_worker.start.assert_not_called()
+        self.assertEqual(
+            bot.notifier.ops, ["[APPLY_ERROR] startup reconcile failed; applying is off until restart"]
+        )
+        self.assertIsNot(ops_threads[0], threading.main_thread())
+        self.assertFalse(bot.apply_service.enabled)
+        self.assertFalse(bot.apply_service.available("thehaguerealestate", 42))
+        reason = bot.apply_service.disabled_reason()
+        self.assertIsNotNone(reason)
+        self.assertIn("restart", reason)
+        self.assertEqual(bot.apply_status_line(), f"Off · {reason.rstrip('.')}")
+        view = bot.listing_view(
+            make_listing(source_site="thehaguerealestate"), None, make_profile(owner_user_id=42)
+        )
+        self.assertNotIn("ls:apply:thehaguerealestate:1", [c.custom_id for c in view.children])
+
+    async def test_start_apply_does_nothing_when_off(self) -> None:
+        bot = self.make_bot()
+        bot.apply_worker.start = MagicMock()
+        await bot.start_apply()
+        bot.apply_worker.start.assert_not_called()
+
+    async def test_skip_results_are_not_posted(self) -> None:
+        bot = self.make_bot(apply_enabled=True)
+        with patch("src.bot.client.post_apply_result", new=AsyncMock()) as post:
+            await bot._on_apply_result(1, ApplyResult(SUBMITTED, NOT_QUEUED_DETAIL))
+            await bot._on_apply_result(1, ApplyResult("failed", NOT_FOUND_DETAIL))
+            post.assert_not_called()
+            await bot._on_apply_result(1, ApplyResult(SUBMITTED, "Sent"))
+            post.assert_awaited_once()
 
 
 if __name__ == "__main__":

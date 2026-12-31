@@ -23,6 +23,7 @@ from src.bot.embeds import (
     build_status_embed,
     build_summary_embed,
 )
+from src.bot.apply_embeds import format_adapter_status
 from src.filtering.municipalities import Municipality, all_municipalities
 from src.models.mark import APPLIED, NOT_INTERESTED, ListingMark
 from src.scrapers.runner import RunSummary, SourceResult
@@ -145,6 +146,12 @@ class StatusEmbedTests(unittest.TestCase):
         fields = {f.name: f.value for f in build_status_embed(False, False, None, None, [], (2, 3)).fields}
         self.assertEqual(fields["Profiles"], "2 active / 3 total")
 
+    def test_apply_line_adds_applying_field_only_when_given(self) -> None:
+        embed = build_status_embed(False, False, None, None, [], apply_line="Dry run · queue 0")
+        self.assertEqual({f.name: f.value for f in embed.fields}["Applying"], "Dry run · queue 0")
+        plain = build_status_embed(False, False, None, None, [])
+        self.assertNotIn("Applying", {f.name for f in plain.fields})
+
     def test_no_runs_yet(self) -> None:
         embed = build_status_embed(False, False, None, None, [])
         fields = {f.name: f.value for f in embed.fields}
@@ -185,6 +192,22 @@ class StatusEmbedTests(unittest.TestCase):
         self.assertIn("disabled (403)", value)
         verra_line = next(line for line in value.splitlines() if "verra" in line)
         self.assertNotIn("disabled", verra_line)
+
+
+class AdapterStatusTests(unittest.TestCase):
+    def test_one_line_per_row(self) -> None:
+        rows = [
+            ("alpha", "email", True, False, 0),
+            ("beta", "email", False, True, 3),
+        ]
+        self.assertEqual(
+            format_adapter_status(rows),
+            "alpha · email · enabled in config · ok · streak 0\n"
+            "beta · email · disabled in config · auto-disabled · streak 3",
+        )
+
+    def test_no_rows(self) -> None:
+        self.assertEqual(format_adapter_status([]), "No apply adapters configured.")
 
 
 class ProfileNumberValidationTests(unittest.TestCase):

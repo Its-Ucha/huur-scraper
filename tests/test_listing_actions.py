@@ -11,6 +11,7 @@ import discord
 
 from src.bot.checks import owns_alert_channel
 from src.bot.listing_actions import (
+    APPLY,
     UNDO,
     ListingActionButton,
     action_custom_id,
@@ -38,13 +39,26 @@ class ListingViewTests(unittest.TestCase):
         view = build_listing_view(make_listing(), ListingMark(APPLIED, "2026-10-06T00:00:00+00:00"))
         self.assertEqual(custom_ids(view), ["ls:undo:alpha:1"])
 
+    def test_can_apply_adds_apply_first(self) -> None:
+        view = build_listing_view(make_listing(), None, can_apply=True)
+        self.assertEqual(
+            custom_ids(view), ["ls:apply:alpha:1", "ls:applied:alpha:1", "ls:not_interested:alpha:1"]
+        )
+        self.assertEqual(view.children[0].item.label, "Apply")
+
+    def test_marked_listing_never_shows_apply(self) -> None:
+        view = build_listing_view(
+            make_listing(), ListingMark(APPLIED, "2026-10-06T00:00:00+00:00"), can_apply=True
+        )
+        self.assertEqual(custom_ids(view), ["ls:undo:alpha:1"])
+
     def test_too_long_ref_gets_no_buttons(self) -> None:
         with self.assertLogs("src.bot.listing_actions", level="WARNING"):
             self.assertIsNone(build_listing_view(make_listing(source_listing_id="x" * 90), None))
 
     def test_template_matches_every_action(self) -> None:
         pattern = ListingActionButton.__discord_ui_compiled_template__
-        for action in (APPLIED, NOT_INTERESTED, UNDO):
+        for action in (APPLIED, NOT_INTERESTED, UNDO, APPLY):
             match = pattern.fullmatch(action_custom_id(action, "ikwilhuren:some-street:12"))
             self.assertEqual((match["action"], match["ref"]), (action, "ikwilhuren:some-street:12"))
         self.assertIsNone(pattern.fullmatch("ls:maybe:alpha:1"))
@@ -71,7 +85,13 @@ class HandleListingActionTests(unittest.TestCase):
             municipalities=("delft",),
         )
         self.store.upsert_listing(make_listing())
-        self.bot = SimpleNamespace(store=self.store)
+        self.can_apply = False
+        self.bot = SimpleNamespace(
+            store=self.store,
+            listing_view=lambda listing, mark, profile: build_listing_view(
+                listing, mark, can_apply=self.can_apply
+            ),
+        )
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -117,6 +137,15 @@ class HandleListingActionTests(unittest.TestCase):
         self.assertEqual(edit["embed"].color, HARD_MATCH_COLOR)
         self.assertEqual(custom_ids(edit["view"]), ["ls:applied:alpha:1", "ls:not_interested:alpha:1"])
         interaction.message.unpin.assert_awaited_once()
+
+    def test_undo_brings_back_apply_button_when_allowed(self) -> None:
+        self.can_apply = True
+        self.store.set_mark(self.profile.id, "alpha:1", NOT_INTERESTED, "2026-10-06T00:00:00+00:00")
+        edit = self.press(self.interaction(), UNDO)
+        self.assertEqual(
+            custom_ids(edit["view"]),
+            ["ls:apply:alpha:1", "ls:applied:alpha:1", "ls:not_interested:alpha:1"],
+        )
 
     def test_other_user_is_refused(self) -> None:
         for user_id, channel_id in ((99, 100), (42, 101)):
