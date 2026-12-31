@@ -10,6 +10,7 @@ from src.apply.models import (
     SUBMITTED,
     SUBMITTING,
     Applicant,
+    SiteAccount,
 )
 from src.scrapers.registry import load_source_policies
 
@@ -22,6 +23,33 @@ class ApplicantTests(unittest.TestCase):
     def test_dict_round_trip_ignores_unknown(self) -> None:
         a = Applicant(full_name="Zoë", household_size=2, gross_monthly_income=4200)
         self.assertEqual(Applicant.from_dict({**a.to_dict(), "legacy": "x"}), a)
+
+
+class SecretReprTests(unittest.TestCase):
+    def test_applicant_repr_hides_values(self) -> None:
+        a = Applicant(full_name="Zoë Secret", email="zoe@secret.nl", phone="0611112222",
+                      gross_monthly_income=4321, motivation="private words")
+        text = repr(a)
+        for value in ("Zoë Secret", "zoe@secret.nl", "0611112222", "4321", "private words"):
+            self.assertNotIn(value, text)
+        self.assertIn("full_name", text)
+        self.assertNotIn("signature", text)
+
+    def test_site_account_repr_hides_credentials(self) -> None:
+        account = SiteAccount("smtp", "me@secret.nl", "hunter2hunter2xx", "smtp.gmail.com", 587,
+                              {"cookie": "sessiontoken123"})
+        text = repr(account)
+        for value in ("me@secret.nl", "hunter2hunter2xx", "sessiontoken123"):
+            self.assertNotIn(value, text)
+        self.assertIn("smtp.gmail.com", text)
+
+    def test_settings_repr_hides_secrets(self) -> None:
+        from tests.helpers import make_settings
+
+        settings = make_settings(apply_secret_key="fernet-key-secret", discord_bot_token="bot-token-secret")
+        text = repr(settings)
+        self.assertNotIn("fernet-key-secret", text)
+        self.assertNotIn("bot-token-secret", text)
 
 
 class TransitionTableTests(unittest.TestCase):

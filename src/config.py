@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -21,7 +21,7 @@ class Settings:
     log_level: str
     log_file_path: Path | None
     log_to_console: bool
-    discord_bot_token: str
+    discord_bot_token: str = field(repr=False)
     discord_guild_id: int | None
     discord_alert_channel_id: int | None
     discord_ops_channel_id: int | None
@@ -33,7 +33,7 @@ class Settings:
     listings_clear_hour_utc: int
     huur_category_name: str
     apply_enabled: bool
-    apply_secret_key: str
+    apply_secret_key: str = field(repr=False)
     apply_user_ids: list[int]
     apply_dry_run: bool
 

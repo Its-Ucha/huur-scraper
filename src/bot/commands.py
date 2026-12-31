@@ -229,7 +229,7 @@ def register_commands(bot: HuurBot) -> None:
         known = service.configured_sources()
         if source not in known:
             await interaction.followup.send(
-                f"Unknown source. Known: {', '.join(known)}", ephemeral=True
+                f"Unknown source. Known: {', '.join(known) or 'none'}", ephemeral=True
             )
             return
         await asyncio.to_thread(service.enable, source)

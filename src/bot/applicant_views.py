@@ -109,10 +109,12 @@ class ConfirmDeleteApplicantView(OwnerView):
 
     @discord.ui.button(label="Yes, delete", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        # Answer before the DB work: Discord drops an interaction not answered within 3 seconds.
+        await interaction.response.defer()
         await asyncio.to_thread(self.bot.apply_store.delete_applicant_data, self.profile.id)
         logger.info("Deleted applicant data of profile=%s", self.profile.id)
         linked = await asyncio.to_thread(self.bot.apply_store.account_sites, self.profile.id)
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             content="Applicant data deleted.", **applicant_panel_message(self.bot, self.profile, None, linked)
         )
         self.stop()
@@ -158,12 +160,14 @@ class ApplicantModal(discord.ui.Modal):
         except ValueError as error:
             await interaction.response.send_message(f"Not saved: {error}", ephemeral=True)
             return
+        # Answer before the DB work: Discord drops an interaction not answered within 3 seconds.
+        await interaction.response.defer()
         store = self.bot.apply_store
         current = await asyncio.to_thread(store.get_applicant, self.profile.id)
         updated = replace(current or Applicant(), **values)
         await asyncio.to_thread(store.save_applicant, self.profile.id, updated)
         linked = await asyncio.to_thread(store.account_sites, self.profile.id)
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             content="Saved.", **applicant_panel_message(self.bot, self.profile, updated, linked)
         )
 

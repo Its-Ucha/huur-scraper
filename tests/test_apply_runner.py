@@ -71,6 +71,7 @@ class RunnerTests(unittest.TestCase):
         adapter = FakeAdapter(make_settings(), behaviour="ok")
         self.assertEqual(self.run_with(adapter), ApplyResult(FAILED, "Listing no longer stored"))
         self.assertEqual(adapter.calls, 0)
+        self.assertEqual(self.service.outcomes, [])
 
     def test_profile_missing_fails(self) -> None:
         app = self.apply.create_application(999, "alpha:1", "k", "fake", None)[0]
@@ -78,12 +79,14 @@ class RunnerTests(unittest.TestCase):
         result = self.run_with(adapter, app=app)
         self.assertEqual(result, ApplyResult(FAILED, "Applying isn't available for this site right now"))
         self.assertEqual(adapter.calls, 0)
+        self.assertEqual(self.service.outcomes, [])
 
     def test_unavailable_fails(self) -> None:
         adapter = FakeAdapter(make_settings())
         result = self.run_with(adapter, available=False)
         self.assertEqual(result, ApplyResult(FAILED, "Applying isn't available for this site right now"))
         self.assertEqual(adapter.calls, 0)
+        self.assertEqual(self.service.outcomes, [])
 
     def test_no_applicant_awaits_user(self) -> None:
         self.apply.delete_applicant_data(self.profile.id)
@@ -92,6 +95,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result.state, AWAITING_USER)
         self.assertTrue(result.detail.startswith("Fill in with /applicant"))
         self.assertEqual(adapter.calls, 0)
+        self.assertEqual(self.service.outcomes, [])
 
     def test_missing_fields_await_user(self) -> None:
         self.apply.save_applicant(self.profile.id, Applicant(email="a@b.nl"))
@@ -103,6 +107,7 @@ class RunnerTests(unittest.TestCase):
         result = self.run_with(adapter)
         self.assertEqual(result, ApplyResult(AWAITING_USER, "Link your wobeco account with /accounts"))
         self.assertEqual(adapter.calls, 0)
+        self.assertEqual(self.service.outcomes, [])
 
     def test_account_present_proceeds(self) -> None:
         self.apply.save_account(self.profile.id, SiteAccount("wobeco", "u", "p"))
@@ -153,6 +158,18 @@ class RunnerTests(unittest.TestCase):
     def test_outcome_reported_to_service(self) -> None:
         self.run_with(FakeAdapter(make_settings(), behaviour="fail_before"))
         self.assertEqual(self.service.outcomes, [("alpha", FAILED)])
+
+    def test_early_exit_never_auto_disables(self) -> None:
+        result = self.run_with(FakeAdapter(make_settings()), available=False, auto_disable=True)
+        self.assertFalse(result.auto_disabled)
+
+    def test_adapter_outcomes_after_running_are_reported(self) -> None:
+        for behaviour, state in (("needs_user", AWAITING_USER), ("fail_after", SUBMISSION_UNKNOWN),
+                                 ("no_checkpoint", FAILED), ("ok", SUBMITTED)):
+            with self.subTest(behaviour=behaviour):
+                self.setUp()
+                self.run_with(FakeAdapter(make_settings(), behaviour=behaviour))
+                self.assertEqual(self.service.outcomes, [("alpha", state)])
 
     def test_auto_disabled_propagates(self) -> None:
         result = self.run_with(FakeAdapter(make_settings(), behaviour="fail_before"), auto_disable=True)

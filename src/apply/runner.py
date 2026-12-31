@@ -45,9 +45,13 @@ def run_application(
     source = application.listing_ref.split(":", 1)[0]
     adapter_name = application.adapter
 
-    def finish(state: str, detail: str, preview: str | None = None) -> ApplyResult:
+    def finish(
+        state: str, detail: str, preview: str | None = None, *, adapter_ran: bool = True
+    ) -> ApplyResult:
         apply_store.transition(application_id, state, detail=detail)
-        auto_disabled = bool(service.record_outcome(source, state))
+        # Only adapter outcomes count toward the auto-disable streak; an early exit
+        # (listing gone, applying off, setup missing) says nothing about the adapter.
+        auto_disabled = bool(service.record_outcome(source, state)) if adapter_ran else False
         LOGGER.info(
             "apply application_id=%s source=%s adapter=%s state=%s",
             application_id, source, adapter_name, state,
@@ -56,24 +60,26 @@ def run_application(
 
     listing = store.get_latest_listing(application.listing_ref)
     if listing is None:
-        return finish(FAILED, "Listing no longer stored")
+        return finish(FAILED, "Listing no longer stored", adapter_ran=False)
 
     profile = store.get_profile_by_id(application.profile_id)
     if profile is None or not service.available(source, profile.owner_user_id):
-        return finish(FAILED, "Applying isn't available for this site right now")
+        return finish(FAILED, "Applying isn't available for this site right now", adapter_ran=False)
 
     adapter = service.build_adapter(source)
     applicant = apply_store.get_applicant(profile.id)
     missing = applicant.missing(adapter.required_fields) if applicant is not None else None
     if applicant is None or missing:
         fields = ", ".join(missing) if missing else "all fields"
-        return finish(AWAITING_USER, f"Fill in with /applicant: {fields}")
+        return finish(AWAITING_USER, f"Fill in with /applicant: {fields}", adapter_ran=False)
 
     account = None
     if adapter.account_site:
         account = apply_store.get_account(profile.id, adapter.account_site)
         if account is None:
-            return finish(AWAITING_USER, f"Link your {adapter.account_site} account with /accounts")
+            return finish(
+                AWAITING_USER, f"Link your {adapter.account_site} account with /accounts", adapter_ran=False
+            )
 
     dry_run = settings.apply_dry_run
     ctx = ApplyContext(

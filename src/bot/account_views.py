@@ -55,9 +55,10 @@ class AccountsPanel(OwnerView):
         if profile is None:
             await interaction.response.edit_message(content=GONE_TEXT, embed=None, view=None)
             return
+        await interaction.response.defer()
         await asyncio.to_thread(self.bot.apply_store.delete_account, profile.id, SMTP_SITE)
         linked = await asyncio.to_thread(self.bot.apply_store.account_sites, profile.id)
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             content="Email removed.", **accounts_panel_message(self.bot, profile, linked)
         )
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Iterable
 
 QUEUED = "queued"
@@ -54,6 +54,11 @@ class Applicant:
     motivation: str | None = None
     signature: str | None = None
 
+    def __repr__(self) -> str:
+        # Only which fields are set: personal data must never reach a log or traceback.
+        filled = [name for name in APPLICANT_FIELDS if getattr(self, name) not in (None, "")]
+        return f"Applicant(set={filled})"
+
     def to_dict(self) -> dict:
         return {name: getattr(self, name) for name in APPLICANT_FIELDS}
 
@@ -79,11 +84,11 @@ GMAIL_PORT = 587
 @dataclass(frozen=True)
 class SiteAccount:
     site: str
-    username: str
-    password: str
+    username: str = field(repr=False)
+    password: str = field(repr=False)
     host: str | None = None
     port: int | None = None
-    session: dict | None = None
+    session: dict | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

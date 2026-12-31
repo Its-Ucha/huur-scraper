@@ -226,11 +226,27 @@ class PostResultTests(ApplyActionsBase):
         with self.assertLogs("src.bot.listing_actions", level="WARNING"):
             asyncio.run(post_apply_result(self.bot, app.id, ApplyResult(SUBMITTED, "sent")))
 
-    def test_missing_channel_returns_quietly(self) -> None:
+    def test_missing_channel_still_marks_applied(self) -> None:
         app = self.make_app()
         self.bot.resolve_channel = AsyncMock(return_value=None)
         with self.assertLogs("src.bot.apply_actions", level="WARNING"):
             asyncio.run(post_apply_result(self.bot, app.id, ApplyResult(SUBMITTED, "sent")))
+        self.assertEqual(self.store.get_marks(self.profile.id)["alpha:1"].state, APPLIED)
+        self.alert.reply.assert_not_called()
+        self.alert.edit.assert_not_called()
+        self.alert.pin.assert_not_called()
+
+    def test_missing_channel_still_pings_ops(self) -> None:
+        app = self.make_app()
+        self.bot.resolve_channel = AsyncMock(return_value=None)
+        with self.assertLogs("src.bot.apply_actions", level="WARNING"):
+            asyncio.run(post_apply_result(self.bot, app.id, ApplyResult(FAILED, "x", auto_disabled=True)))
+        texts = [c.args[0] for c in self.bot.notifier.notify_ops.call_args_list]
+        self.assertEqual(texts, [
+            "[APPLY_DISABLED] alpha after 3 failures; /apply-adapters to re-enable",
+            f"[APPLY_FAILED] alpha application={app.id}: x",
+        ])
+        self.assertEqual(self.store.get_marks(self.profile.id), {})
 
     def test_failed_result_posts_ops_without_personal_data(self) -> None:
         app = self.make_app()

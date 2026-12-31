@@ -143,27 +143,29 @@ async def post_apply_result(bot, application_id: int, result: ApplyResult) -> No
         return
     profile = await asyncio.to_thread(bot.store.get_profile_by_id, application.profile_id)
     channel = await bot.resolve_channel(profile.channel_id) if profile is not None else None
-    if channel is None:
-        logger.warning("No channel for apply result application_id=%s", application_id)
-        return
     source = application.listing_ref.split(":", 1)[0]
-    listing = await asyncio.to_thread(bot.store.get_latest_listing, application.listing_ref)
-    title = listing.title if listing is not None and listing.title else application.listing_ref
-    message = build_apply_result_message(application, result, title)
-    kwargs = {"embed": message["embed"]}
-    if message["view"] is not None:
-        kwargs["view"] = message["view"]
+    alert = None
+    if channel is None:
+        # Only the reply, restyle and pin need the channel; the mark and ops pings still go out.
+        logger.warning("No channel for apply result application_id=%s", application_id)
+    else:
+        listing = await asyncio.to_thread(bot.store.get_latest_listing, application.listing_ref)
+        title = listing.title if listing is not None and listing.title else application.listing_ref
+        message = build_apply_result_message(application, result, title)
+        kwargs = {"embed": message["embed"]}
+        if message["view"] is not None:
+            kwargs["view"] = message["view"]
 
-    alert = await _fetch_alert(channel, application.alert_message_id)
-    try:
-        if alert is not None:
-            await alert.reply(**kwargs)
-        else:
-            await channel.send(**kwargs)
-    except discord.HTTPException as error:
-        logger.warning("Posting apply result application_id=%s failed: %s", application_id, error)
+        alert = await _fetch_alert(channel, application.alert_message_id)
+        try:
+            if alert is not None:
+                await alert.reply(**kwargs)
+            else:
+                await channel.send(**kwargs)
+        except discord.HTTPException as error:
+            logger.warning("Posting apply result application_id=%s failed: %s", application_id, error)
 
-    if result.state == SUBMITTED:
+    if result.state == SUBMITTED and profile is not None:
         await _mark_applied(bot, profile, application.listing_ref, alert)
     if result.auto_disabled:
         await asyncio.to_thread(

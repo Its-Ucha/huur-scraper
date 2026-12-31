@@ -38,6 +38,19 @@ def set_value(item, value: str) -> None:
     item._value = value
 
 
+def deferring_interaction(on_defer=None):
+    """An interaction whose defer records `on_defer()` at the moment it is awaited."""
+    interaction = smtp_interaction()
+    seen: list = []
+
+    async def defer(*args, **kwargs):
+        seen.append(on_defer() if on_defer else True)
+
+    interaction.response.defer = AsyncMock(side_effect=defer)
+    interaction.seen_at_defer = seen
+    return interaction
+
+
 class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -71,13 +84,17 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
         set_value(modal.phone, "0612345678")
         set_value(modal.date_of_birth, "03-02-1995")
         set_value(modal.current_city, "")
-        interaction = fake_interaction()
+        interaction = deferring_interaction(lambda: self.apply_store.get_applicant(self.profile.id))
         await modal.on_submit(interaction)
+        # Deferred before anything was written, then the panel was edited.
+        self.assertEqual(interaction.seen_at_defer, [None])
         saved = self.apply_store.get_applicant(self.profile.id)
         self.assertEqual(saved.full_name, "Jan Jansen")
         self.assertEqual(saved.date_of_birth, "1995-02-03")
         self.assertIsNone(saved.current_city)
-        shown = self.embed_text(interaction.response.edit_message.call_args.kwargs)
+        interaction.response.edit_message.assert_not_called()
+        self.assertEqual(interaction.edit_original_response.call_args.kwargs["content"], "Saved.")
+        shown = self.embed_text(interaction.edit_original_response.call_args.kwargs)
         self.assertIn("J•••", shown)
         self.assertNotIn("Jan Jansen", shown)
 
@@ -98,7 +115,7 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
         set_value(modal.employment_type, "Employed")
         set_value(modal.employer, "")
         set_value(modal.gross_monthly_income, "€ 4.200")
-        await modal.on_submit(fake_interaction())
+        await modal.on_submit(smtp_interaction())
         saved = self.apply_store.get_applicant(self.profile.id)
         self.assertEqual((saved.full_name, saved.household_size, saved.gross_monthly_income), ("Jan", 2, 4200))
 
@@ -106,11 +123,11 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
         modal = MotivationModal(self.bot, self.profile, None)
         set_value(modal.motivation, "I love {address}")
         set_value(modal.signature, "Jan")
-        interaction = fake_interaction()
+        interaction = smtp_interaction()
         await modal.on_submit(interaction)
         saved = self.apply_store.get_applicant(self.profile.id)
         self.assertEqual(saved.motivation, "I love {address}")
-        self.assertNotIn("I love", self.embed_text(interaction.response.edit_message.call_args.kwargs))
+        self.assertNotIn("I love", self.embed_text(interaction.edit_original_response.call_args.kwargs))
 
     async def test_ready_to_apply_lists_sources(self) -> None:
         full = Applicant(full_name="Jan", email="a@b.nl", phone="06", motivation="hi")
@@ -136,11 +153,15 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
             self.profile.id, SiteAccount(SMTP_SITE, "a@gmail.com", PASSWORD, GMAIL_HOST, GMAIL_PORT)
         )
         view = ConfirmDeleteApplicantView(self.bot, self.profile)
-        interaction = fake_interaction()
+        interaction = deferring_interaction(lambda: self.apply_store.get_applicant(self.profile.id))
         await view.confirm.callback(interaction)
+        self.assertEqual(interaction.seen_at_defer[0].full_name, "Jan")
         self.assertIsNone(self.apply_store.get_applicant(self.profile.id))
         self.assertEqual(self.apply_store.account_sites(self.profile.id), set())
-        interaction.response.edit_message.assert_awaited_once()
+        interaction.response.edit_message.assert_not_called()
+        self.assertEqual(
+            interaction.edit_original_response.call_args.kwargs["content"], "Applicant data deleted."
+        )
 
     async def test_smtp_modal_saves_after_successful_login(self) -> None:
         modal = SmtpModal(self.bot, self.profile)
@@ -188,9 +209,11 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
         message = accounts_panel_message(self.bot, self.profile, self.linked())
         self.assertNotIn("not linked", self.embed_text(message))
         self.assertNotIn("a@gmail.com", self.embed_text(message))
-        interaction = fake_interaction()
+        interaction = deferring_interaction(lambda: self.apply_store.account_sites(self.profile.id))
         await AccountsPanel(self.bot, self.profile).remove_email.callback(interaction)
+        self.assertEqual(interaction.seen_at_defer, [{SMTP_SITE}])
         self.assertEqual(self.apply_store.account_sites(self.profile.id), set())
+        self.assertEqual(interaction.edit_original_response.call_args.kwargs["content"], "Email removed.")
 
     async def test_accounts_panel_lists_portal_sites(self) -> None:
         portal = type("Portal", (), {"account_site": "portal_x", "required_fields": frozenset()})
