@@ -655,15 +655,16 @@ class SQLiteStore:
             ).fetchall()
         return {row["dedupe_key"] for row in rows}
 
-    def get_alerted_listings(self, profile_id: int) -> list[Listing]:
+    def get_alerted_listings(self, profile_id: int, since: str | None = None) -> list[Listing]:
+        """Listings the profile got an alert for; with `since`, only those seen at or after it."""
         with self._connect() as connection:
             rows = connection.execute(
                 """
                 SELECT listings.* FROM listings
                 JOIN profile_alerts ON profile_alerts.dedupe_key = listings.dedupe_key
-                WHERE profile_alerts.profile_id = ?
+                WHERE profile_alerts.profile_id = ? AND (? IS NULL OR listings.last_seen_at >= ?)
                 """,
-                (profile_id,),
+                (profile_id, since, since),
             ).fetchall()
         return [self._row_to_listing(row) for row in rows]
 
@@ -738,6 +739,24 @@ class SQLiteStore:
                 (listing_ref,),
             ).fetchone()
         return self._row_to_listing(row) if row is not None else None
+
+    def get_latest_marked_listings(self, profile_id: int) -> list[Listing]:
+        """The latest stored version of every listing the profile marked, in one query."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT listings.*, marks.listing_ref AS mark_ref
+                FROM listing_marks AS marks
+                JOIN listings ON listings.source_site || ':' || listings.source_listing_id = marks.listing_ref
+                WHERE marks.profile_id = ?
+                ORDER BY marks.listing_ref, listings.last_seen_at DESC, listings.rowid DESC
+                """,
+                (profile_id,),
+            ).fetchall()
+        latest: dict[str, Listing] = {}
+        for row in rows:
+            latest.setdefault(row["mark_ref"], self._row_to_listing(row))
+        return list(latest.values())
 
     def get_marked_listings(self, profile_id: int, state: str) -> list[tuple[Listing, ListingMark]]:
         """Newest mark first, each with the latest stored version of its listing."""

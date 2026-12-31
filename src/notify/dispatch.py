@@ -16,6 +16,8 @@ from src.storage.sqlite_store import SQLiteStore
 
 logger = logging.getLogger(__name__)
 
+SEEN_HOME_WINDOW = dt.timedelta(days=60)
+
 
 @dataclass
 class DispatchSummary:
@@ -60,14 +62,13 @@ def fill_previous_rents(store: SQLiteStore, candidates: list[tuple[str, Listing]
         listing.previous_rent = previous_rents.get(ref)
 
 
-def homes_seen_by(store: SQLiteStore, profile: Profile, marks: dict[str, ListingMark]) -> list[Listing]:
-    """Everything the profile was alerted about, plus the latest version of each marked listing."""
-    seen = store.get_alerted_listings(profile.id)
-    for ref in marks:
-        latest = store.get_latest_listing(ref)
-        if latest is not None:
-            seen.append(latest)
-    return seen
+def homes_seen_by(store: SQLiteStore, profile: Profile, now: dt.datetime) -> list[Listing]:
+    """Homes the profile was alerted about in the last SEEN_HOME_WINDOW, plus every marked listing.
+
+    The time limit lets a home that is re-let months later through another agency alert again.
+    """
+    since = (now - SEEN_HOME_WINDOW).isoformat()
+    return store.get_alerted_listings(profile.id, since=since) + store.get_latest_marked_listings(profile.id)
 
 
 def dispatch(
@@ -104,7 +105,7 @@ def dispatch(
                     store.record_alert(profile.id, key, now.isoformat())
                 continue
             if seen_homes is None:
-                seen_homes = homes_seen_by(store, profile, marks)
+                seen_homes = homes_seen_by(store, profile, now)
             if any(same_home(listing, other) for other in seen_homes):
                 logger.info("Profile=%s listing=%s is a twin of a seen home; skipped", profile.id, listing.ref())
                 if record:

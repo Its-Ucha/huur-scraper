@@ -192,12 +192,29 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual([listing.source_site for _, listing, _ in self.notifier.listings], ["alpha"])
 
     def test_twin_of_marked_listing_is_skipped(self) -> None:
+        # The marked listing is offline, so only the mark can tell dispatch about it.
         for state, title in ((NOT_INTERESTED, "Eerststraat 1"), (APPLIED, "Tweedestraat 2")):
-            self.store.upsert_listing(self.twin("alpha", source_listing_id=state, title=title))
+            self.store.upsert_listing(self.twin("alpha", source_listing_id=state, title=title, is_available=False))
             self.store.set_mark(self.delft.id, f"alpha:{state}", state, "2026-10-06T00:00:00+00:00")
             self.store.upsert_listing(self.twin("beta", source_listing_id=state, title=title, rent_price=910))
+            self.assertEqual(self.run_dispatch().sent, 0, state)
+        self.assertEqual(self.notifier.listings, [])
+
+    def test_two_homes_without_numbers_on_one_street_are_both_sent(self) -> None:
+        self.store.upsert_listing(self.twin("alpha", title="Churchilllaan", rent_price=900))
+        self.store.upsert_listing(self.twin("beta", title="Churchilllaan", rent_price=700))
+        self.assertEqual(self.run_dispatch().sent, 2)
+
+    def test_old_alerts_do_not_hide_a_relet_home(self) -> None:
+        self.store.upsert_listing(self.twin("alpha", rent_price=900))
         self.run_dispatch()
-        self.assertNotIn("beta", [listing.source_site for _, listing, _ in self.notifier.listings])
+        connection = sqlite3.connect(self.db_path)
+        with connection:
+            connection.execute("UPDATE listings SET last_seen_at = '2020-01-01T00:00:00+00:00'")
+        connection.close()
+        self.store.upsert_listing(self.twin("beta", rent_price=910))
+        self.assertEqual(self.run_dispatch().sent, 1)
+        self.assertEqual([listing.source_site for _, listing, _ in self.notifier.listings], ["alpha", "beta"])
 
     def test_two_new_twins_send_one(self) -> None:
         self.store.upsert_listing(self.twin("alpha", rent_price=900))
@@ -208,7 +225,7 @@ class DispatchTests(unittest.TestCase):
     def test_same_source_price_change_still_alerts(self) -> None:
         self.store.upsert_listing(self.twin("alpha", rent_price=950))
         self.run_dispatch()
-        self.store.upsert_listing(self.twin("alpha", rent_price=900))
+        self.store.upsert_listing(self.twin("alpha", rent_price=930))
         self.assertEqual(self.run_dispatch().sent, 1)
         self.assertEqual(self.notifier.listings[-1][1].previous_rent, 950)
 
