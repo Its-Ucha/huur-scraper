@@ -7,7 +7,9 @@ from unittest.mock import Mock, patch
 import httpx
 from bs4 import BeautifulSoup
 
+from src.bot.listing_actions import CUSTOM_ID_LIMIT, NOT_INTERESTED, action_custom_id
 from src.config import Settings
+from src.filtering.municipalities import municipality_for_place
 from src.scrapers.scope import SearchScope
 from src.scrapers.sites.wonen123 import Wonen123Scraper
 
@@ -66,7 +68,7 @@ class Wonen123ScraperTests(unittest.TestCase):
         self.assertEqual(len(listings), 6)
         first = listings[0]
         self.assertEqual(first.source_site, "123wonen")
-        self.assertEqual(first.source_listing_id, "delft/appartement/brabantse+turfmarkt-1902-19")
+        self.assertEqual(first.source_listing_id, "1902-19")
         self.assertEqual(
             first.source_url, "https://www.123wonen.nl/huur/delft/appartement/brabantse+turfmarkt-1902-19"
         )
@@ -80,10 +82,10 @@ class Wonen123ScraperTests(unittest.TestCase):
 
     def test_city_comes_from_the_card_not_the_search(self) -> None:
         by_id = fixture_by_id(self.scraper)
-        self.assertEqual(by_id["assendelft/eengezinswoning/kralingen-291-43"].city, "Assendelft")
+        self.assertEqual(by_id["291-43"].city, "Assendelft")
 
     def test_decodes_diacritics_and_date(self) -> None:
-        listing = fixture_by_id(self.scraper)["delft/woning/kolonel+michaelstraat-1-19"]
+        listing = fixture_by_id(self.scraper)["1-19"]
         self.assertEqual(listing.title, "Kolonel Michaëlstraat")
         self.assertEqual(listing.living_area_m2, 95)
         self.assertEqual(listing.rent_price, 2250)
@@ -93,8 +95,8 @@ class Wonen123ScraperTests(unittest.TestCase):
 
     def test_unavailable_status(self) -> None:
         by_id = fixture_by_id(self.scraper)
-        self.assertFalse(by_id["delft/appartement/brabantse+turfmarkt-1902-19"].is_available)  # In optie
-        self.assertFalse(by_id["delft/appartement/brabantse+turfmarkt-1876-19"].is_available)  # Verhuurd
+        self.assertFalse(by_id["1902-19"].is_available)  # In optie
+        self.assertFalse(by_id["1876-19"].is_available)  # Verhuurd
         for status in ("Verhuurd", "In optie", "Onder optie", "Gereserveerd", "Onder bod"):
             with self.subTest(status=status):
                 listings = self.scraper.parse_page(page(card(status=status)))
@@ -138,16 +140,89 @@ class Wonen123ScraperTests(unittest.TestCase):
         )
         self.assertEqual(self.scraper.parse_page(empty), [])
 
-    def test_city_slugs(self) -> None:
-        def slugs(*keys: str) -> list[str]:
-            return Wonen123Scraper(Mock(spec=Settings), SearchScope(frozenset(keys))).city_slugs()
+    @staticmethod
+    def slugs(*keys: str, minute: int = 0) -> list[str]:
+        scraper = Wonen123Scraper(Mock(spec=Settings), SearchScope(frozenset(keys)))
+        scraper.clock = lambda: minute * 60.0
+        return scraper.city_slugs()
 
-        self.assertEqual(slugs("den-haag", "delft", "leidschendam-voorburg"), ["delft", "den-haag", "leidschendam"])
-        self.assertEqual(slugs(), ["den-haag"])
-        self.assertEqual(slugs("not-a-municipality"), ["den-haag"])
-        many = slugs("delft", "den-haag", "leiden", "gouda", "katwijk", "lisse", "maassluis")
-        self.assertEqual(len(many), 5)
-        self.assertEqual(many, sorted(many))
+    def test_city_slugs(self) -> None:
+        self.assertEqual(self.slugs("delft", "zoetermeer"), ["delft", "zoetermeer"])
+        # Den Haag's listings are stored as "Den Haag ('s-Gravenhage)"; the page search matches that.
+        self.assertEqual(self.slugs("den-haag"), ["s-gravenhage"])
+        self.assertEqual(self.slugs(), ["s-gravenhage"])
+        self.assertEqual(self.slugs("not-a-municipality"), ["s-gravenhage"])
+
+    def test_parenthetical_suffix_is_stripped(self) -> None:
+        self.assertEqual(self.slugs("rijswijk"), ["rijswijk"])  # main place "Rijswijk (ZH)"
+
+    def test_override_maps_to_several_slugs(self) -> None:
+        self.assertEqual(self.slugs("leidschendam-voorburg"), ["leidschendam", "voorburg"])
+        self.assertEqual(self.slugs("pijnacker-nootdorp"), ["nootdorp", "pijnacker"])
+
+    def test_large_scope_rotates_through_every_slug(self) -> None:
+        keys = ("delft", "den-haag", "leidschendam-voorburg", "pijnacker-nootdorp", "rijswijk", "zoetermeer")
+        expected = {"delft", "s-gravenhage", "leidschendam", "voorburg", "pijnacker", "nootdorp", "rijswijk", "zoetermeer"}
+        seen: set[str] = set()
+        windows = []
+        for window in range(len(expected)):
+            run = self.slugs(*keys, minute=window * 20 + 7)
+            self.assertEqual(len(run), 5)
+            self.assertEqual(len(set(run)), 5)
+            windows.append(tuple(run))
+            seen.update(run)
+        self.assertEqual(seen, expected)
+        self.assertEqual(len(set(windows)), len(expected))  # each 20-minute window reads a different set
+        self.assertEqual(self.slugs(*keys, minute=0), self.slugs(*keys, minute=19))
+
+    def test_listing_city_of_den_haag_matches_the_municipality(self) -> None:
+        html = card(path="den+haag+%27s-gravenhage/appartement/hoogeveenlaan-1900-19").replace(
+            "Delft, <span", "Den Haag ('s-Gravenhage), <span"
+        )
+        listing = self.scraper.parse_page(page(html))[0]
+        self.assertEqual(listing.city, "Den Haag ('s-Gravenhage)")
+        self.assertEqual(municipality_for_place(listing.city), "den-haag")
+
+    def test_id_is_object_and_office_number(self) -> None:
+        listing = self.scraper.parse_page(page(card(path="delft/appartement/koornmarkt-1902-19")))[0]
+        self.assertEqual(listing.source_listing_id, "1902-19")
+
+    def test_id_without_number_falls_back_to_a_short_path(self) -> None:
+        short = self.scraper.parse_page(page(card(path="delft/appartement/koornmarkt")))[0]
+        self.assertEqual(short.source_listing_id, "delft/appartement/koornmarkt")
+        long_path = "delft/appartement/" + "heel+lange+straatnaam+" * 6 + "x"
+        listing = self.scraper.parse_page(page(card(path=long_path)))[0]
+        self.assertTrue(listing.source_listing_id.startswith("h"))
+        self.assertLessEqual(len(listing.source_listing_id), 17)
+        again = self.scraper.parse_page(page(card(path=long_path)))[0]
+        self.assertEqual(listing.source_listing_id, again.source_listing_id)
+        self.assertLessEqual(len(action_custom_id(NOT_INTERESTED, listing.ref())), CUSTOM_ID_LIMIT)
+
+    def test_warns_when_a_city_has_more_than_one_page(self) -> None:
+        scraper = Wonen123Scraper(Mock(spec=Settings), SearchScope(frozenset({"delft"})))
+        paged = BeautifulSoup(
+            str(page(card())) + '<div class="productBrowser"><span class="productBrowserCurrentPage">1</span>/3</div>',
+            "html.parser",
+        )
+        with patch.object(scraper, "fetch_soup", return_value=paged), self.assertLogs(
+            "src.scrapers.sites.zoliveff", level="WARNING"
+        ) as logs:
+            scraper.search(max_retries=0)
+        self.assertTrue(any("3 pages" in line for line in logs.output))
+
+    def test_fixture_single_page_does_not_warn(self) -> None:
+        scraper = Wonen123Scraper(Mock(spec=Settings), SearchScope(frozenset({"delft"})))
+        soup = BeautifulSoup(FIXTURE.read_text(encoding="utf-8"), "html.parser")
+        with patch.object(scraper, "fetch_soup", return_value=soup), patch(
+            "src.scrapers.sites.zoliveff.logger"
+        ) as log:
+            scraper.search(max_retries=0)
+        log.warning.assert_not_called()
+
+    def test_does_not_import_the_mvgm_scraper(self) -> None:
+        import src.scrapers.sites.zoliveff as module
+
+        self.assertFalse(hasattr(module, "MvgmScraper"))
 
     def test_search_reads_one_page_per_city_and_dedupes(self) -> None:
         scraper = Wonen123Scraper(Mock(spec=Settings), SearchScope(frozenset({"delft", "den-haag"})))
@@ -159,11 +234,11 @@ class Wonen123ScraperTests(unittest.TestCase):
             result = scraper.search(max_retries=0)
         self.assertEqual(
             [call.args[0] for call in fetch.call_args_list],
-            ["/huurwoningen/in/delft", "/huurwoningen/in/den-haag"],
+            ["/huurwoningen/in/delft", "/huurwoningen/in/s-gravenhage"],
         )
         self.assertEqual(
             sorted(item.source_listing_id for item in result),
-            ["delft/appartement/a-1-19", "delft/appartement/shared-2-19", "den-haag/appartement/b-3-19"],
+            ["1-19", "2-19", "3-19"],
         )
 
     @staticmethod
@@ -176,7 +251,7 @@ class Wonen123ScraperTests(unittest.TestCase):
         good = page(card(path="den-haag/appartement/b-3-19"))
         with patch.object(scraper, "fetch_soup", side_effect=[self._not_found(), good]):
             result = scraper.search(max_retries=0)
-        self.assertEqual([item.source_listing_id for item in result], ["den-haag/appartement/b-3-19"])
+        self.assertEqual([item.source_listing_id for item in result], ["3-19"])
 
     def test_search_raises_when_every_city_404s(self) -> None:
         scraper = Wonen123Scraper(Mock(spec=Settings), SearchScope(frozenset({"delft", "den-haag"})))

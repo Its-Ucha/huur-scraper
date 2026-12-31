@@ -9,7 +9,7 @@ municipalities:
   - {key: bodegraven-reeuwijk, name: Bodegraven-Reeuwijk, lat: 52.075, lon: 4.749, places: [Bodegraven, Reeuwijk, Nieuwerbrug]}
   - {key: capelle-aan-den-ijssel, name: Capelle aan den IJssel, lat: 51.929, lon: 4.578, places: [Capelle aan den IJssel]}
   - {key: delft, name: Delft, lat: 52.012, lon: 4.357, places: [Delft]}
-  - {key: den-haag, name: Den Haag, lat: 52.070, lon: 4.300, places: [Den Haag, "'s-Gravenhage", Gravenhage, The Hague, Scheveningen, Loosduinen, Ypenburg, Leidschenveen]}
+  - {key: den-haag, name: Den Haag, lat: 52.070, lon: 4.300, places: [Den Haag, "'s-Gravenhage", Gravenhage, "Den Haag ('s-Gravenhage)", The Hague, Scheveningen, Loosduinen, Ypenburg, Leidschenveen]}
   - {key: dordrecht, name: Dordrecht, lat: 51.813, lon: 4.690, places: [Dordrecht]}
   - {key: goeree-overflakkee, name: Goeree-Overflakkee, lat: 51.750, lon: 4.150, places: [Middelharnis, Sommelsdijk, Ouddorp, Dirksland, Oude-Tonge, Stellendam, Goedereede, Den Bommel]}
   - {key: gorinchem, name: Gorinchem, lat: 51.836, lon: 4.973, places: [Gorinchem]}
