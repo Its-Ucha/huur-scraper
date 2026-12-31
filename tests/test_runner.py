@@ -528,7 +528,7 @@ class RunnerTests(unittest.TestCase):
             (result.status, result.listings, result.changed, result.details),
             ("ok", 0, 0, "listings=0,changed=0,not_modified=1"),
         )
-        touch.assert_called_once_with("alpha", since=full_read_at, now=self.clock.isoformat())
+        touch.assert_called_once_with("alpha", since=full_read_at, now=self.clock.isoformat(), exclude_ids=())
         self.assertEqual(self.store.get_state("source_full_read_at:alpha"), full_read_at)
         latest = {row["source_site"]: row for row in self.store.get_latest_source_runs()}
         self.assertEqual(latest["alpha"]["details"], "listings=0,changed=0,not_modified=1")
@@ -573,6 +573,66 @@ class RunnerTests(unittest.TestCase):
         self.run_once()
         self.assertEqual(self.notifier.ops[-1], "[SOURCE_BLOCKED] beta - 403 forbidden")
         self.assertEqual(len(self.notifier.ops), 3)
+
+    def test_error_streak_after_enable_is_announced_once(self) -> None:
+        self.factories["beta"] = raising(SourceBlockedError("403", 403))
+        self.run_once()
+        self.run_once()  # disabled
+        reenable_source(self.store, "beta", self.clock)
+        self.factories["beta"] = raising(RuntimeError("boom"))
+        for _ in range(8):  # errors for 80 minutes, announced once 45 minutes in
+            self.run_once()
+        errors = [op for op in self.notifier.ops if op.startswith("[SOURCE_ERROR]")]
+        self.assertEqual(errors, ["[SOURCE_ERROR] beta - boom"])
+
+    def test_error_after_enable_not_announced_before_45_minutes(self) -> None:
+        self.factories["beta"] = raising(SourceBlockedError("403", 403))
+        self.run_once()
+        self.run_once()
+        reenable_source(self.store, "beta", self.clock)
+        self.factories["beta"] = raising(RuntimeError("boom"))
+        for _ in range(4):  # 10..40 minutes after enable
+            self.run_once()
+        self.assertFalse([op for op in self.notifier.ops if op.startswith("[SOURCE_ERROR]")])
+
+    def test_partial_run_does_not_touch_changed_listing_old_row(self) -> None:
+        seen: dict = {}
+        self.factories["alpha"] = self.early_stopper(seen, [["a"], ["b"]])
+        self.run_once(selected={"alpha"})  # full read stores a and b at the default price
+        clock = self
+
+        class _Changed(self.early_stopper(seen, [["a"], ["b"]])):
+            def search(self, max_retries: int = 0):
+                self.partial = True
+                return [
+                    make_listing(
+                        source_site="alpha", source_listing_id="a", rent_price=1234,
+                        last_seen_at=clock.clock.isoformat(),
+                    )
+                ]
+
+        self.factories["alpha"] = _Changed
+        with patch.object(self.store, "touch_listings", wraps=self.store.touch_listings) as touch:
+            self.run_once(selected={"alpha"})
+        self.assertEqual(set(touch.call_args.kwargs["exclude_ids"]), {"a"})
+        with self.store._connect() as connection:
+            seen = {
+                (row["source_listing_id"], row["rent_price"]): row["last_seen_at"]
+                for row in connection.execute("SELECT * FROM listings")
+            }
+        touched_at = self.clock.isoformat()
+        self.assertNotEqual(seen[("a", self.match.rent_price)], touched_at)  # old-price row stays stale
+        self.assertEqual(seen[("b", self.match.rent_price)], touched_at)  # unread page is touched
+
+    def test_validators_saved_after_upsert(self) -> None:
+        self.make_conditional("alpha")
+        self.factories["alpha"] = self.validating([])
+        order: list[str] = []
+        real_set, real_upsert = self.store.set_state, self.store.upsert_listing
+        with patch.object(self.store, "upsert_listing", side_effect=lambda l: (order.append("upsert"), real_upsert(l))[1]), \
+                patch.object(self.store, "set_state", side_effect=lambda k, v: (order.append(k), real_set(k, v))[1]):
+            self.run_once(selected={"alpha"})
+        self.assertLess(order.index("upsert"), order.index("source_validators:alpha"))
 
     def test_reenable_source_clears_block_state(self) -> None:
         self.store.set_state("source_disabled:beta", "1")

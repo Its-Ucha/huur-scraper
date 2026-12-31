@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 from urllib.parse import quote
 
 from src.models.listing import Listing
 from src.scrapers.base import BaseScraper
+
+logger = logging.getLogger(__name__)
 
 
 class WobecoScraper(BaseScraper):
@@ -34,14 +37,23 @@ class WobecoScraper(BaseScraper):
             payload = self.fetch_json(self.query_url(page), max_retries=max_retries)
             values = payload.get("values")
             if not isinstance(values, list):
-                break
+                raise ValueError(f"Wobeco page {page} has no list of values")
             for item in values:
                 listing = self.parse_item(item)
                 if listing is not None:
                     listings.append(listing)
             if page == 0:
                 pages = (payload.get("page") or {}).get("totalPages")
-                total_pages = pages if isinstance(pages, int) else 1
+                if pages is None:
+                    total_pages = 1
+                elif isinstance(pages, int) and not isinstance(pages, bool) and pages > 0:
+                    total_pages = pages
+                else:
+                    raise ValueError(f"Wobeco returned invalid totalPages: {pages!r}")
+                if total_pages > self.max_pages:
+                    logger.warning(
+                        "Wobeco has %d pages, reading only the first %d", total_pages, self.max_pages
+                    )
             page += 1
 
         unique: dict[str, Listing] = {item.source_listing_id: item for item in listings}

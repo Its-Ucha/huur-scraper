@@ -76,7 +76,7 @@ class BaseScraper:
         normalized_method = method.upper()
         validator_key: str | None = None
         if self.validators is not None and normalized_method == "GET" and json_payload is None:
-            validator_key = str(httpx.URL(url, params=params))
+            validator_key = str(httpx.URL(url).copy_merge_params(params or {}))
             known = self.validators.get(validator_key, {})
             if known.get("etag"):
                 request_headers["If-None-Match"] = known["etag"]

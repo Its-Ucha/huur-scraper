@@ -91,6 +91,15 @@ class RequestWithBackoffTimeoutTests(unittest.TestCase):
 			on.request_with_backoff("POST", url, json_payload={"x": 1})
 		self.assertNotIn("If-None-Match", request.call_args.kwargs["headers"])
 
+	def test_validator_key_keeps_url_query(self, _sleep):
+		url = "https://example.test/api?a=1"
+		scraper = _scraper()
+		scraper.validators = {}
+		ok = httpx.Response(200, headers={"ETag": '"q"'}, json={}, request=httpx.Request("GET", url))
+		with patch("src.scrapers.base.httpx.request", return_value=ok):
+			scraper.request_with_backoff("GET", url)
+		self.assertEqual(list(scraper.validators), [url])
+
 	def test_validators_saved_after_200(self, _sleep):
 		url = "https://example.test/api"
 		key = str(httpx.URL(url))

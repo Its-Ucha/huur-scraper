@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import logging
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -330,15 +331,23 @@ class SQLiteStore:
             ).fetchall()
         return {row["source_listing_id"] for row in rows}
 
-    def touch_listings(self, source_site: str, since: str, now: str) -> int:
-        """Mark a source's recently seen, available listings as seen now (last_changed_at is untouched)."""
+    def touch_listings(
+        self, source_site: str, since: str, now: str, exclude_ids: Iterable[str] = ()
+    ) -> int:
+        """Mark a source's recently seen, available listings as seen now (last_changed_at is untouched).
+
+        `exclude_ids` are listings read this run; they were already upserted fresh, and touching
+        their old rows would revive a previous price.
+        """
+        excluded = list(exclude_ids)
+        clause = f" AND source_listing_id NOT IN ({','.join('?' * len(excluded))})" if excluded else ""
         with self._connect() as connection:
             cursor = connection.execute(
-                """
+                f"""
                 UPDATE listings SET last_seen_at = ?
-                WHERE source_site = ? AND is_available = 1 AND last_seen_at >= ?
+                WHERE source_site = ? AND is_available = 1 AND last_seen_at >= ?{clause}
                 """,
-                (now, source_site, since),
+                (now, source_site, since, *excluded),
             )
             return cursor.rowcount
 

@@ -227,7 +227,11 @@ def run_all_sources(
             continue
 
         streak = failure_streaks.get(policy.name, [])
-        previous = streak[-1][1] if streak else None
+        enabled_at = store.get_state(f"source_enabled_at:{policy.name}") or None
+        # Failures before /source-enable were handled by whoever re-enabled the source;
+        # announcements and the 45-minute error rule only look at what happened since.
+        announce_streak = [row for row in streak if not enabled_at or row[0] > enabled_at]
+        previous = announce_streak[-1][1] if announce_streak else None
         scraper = factory(settings, scope)
         try:
             logger.info("Running source=%s", policy.name)
@@ -242,8 +246,6 @@ def run_all_sources(
             started = _now()
             listings = scraper.search(max_retries=policy.max_retries)
             logger.info("Source=%s returned %d listings", policy.name, len(listings))
-            if conditional:
-                store.set_state(f"source_validators:{policy.name}", json.dumps(scraper.validators))
 
             changed_count = 0
             for listing in listings:
@@ -253,10 +255,19 @@ def run_all_sources(
                 "Source=%s listings=%d changed=%d", policy.name, len(listings), changed_count
             )
 
+            if conditional:
+                store.set_state(f"source_validators:{policy.name}", json.dumps(scraper.validators))
+
             details = f"listings={len(listings)},changed={changed_count}"
             if getattr(scraper, "partial", False):
                 # Listings on the pages we skipped were not seen; keep them dispatchable.
-                store.touch_listings(policy.name, since=full_read_at or started, now=_now())
+                # The ones read this run were upserted fresh, so their old rows stay untouched.
+                store.touch_listings(
+                    policy.name,
+                    since=full_read_at or started,
+                    now=_now(),
+                    exclude_ids=[listing.source_listing_id for listing in listings],
+                )
                 details += ",partial=1"
             else:
                 store.set_state(f"source_full_read_at:{policy.name}", started)
@@ -282,7 +293,7 @@ def run_all_sources(
             logger.info("Source=%s not modified", policy.name)
             if full_read_at:
                 # Nothing changed, so the listings of the last full read are still online.
-                store.touch_listings(policy.name, since=full_read_at, now=_now())
+                store.touch_listings(policy.name, since=full_read_at, now=_now(), exclude_ids=())
             details = "listings=0,changed=0,not_modified=1"
             store.write_source_run(
                 source_site=policy.name,
@@ -298,10 +309,6 @@ def run_all_sources(
             logger.warning("Source blocked source=%s error=%s", policy.name, error)
             run_at = _now()
             run_dt = dt.datetime.fromisoformat(run_at)
-            enabled_at = store.get_state(f"source_enabled_at:{policy.name}") or None
-            # A block right after /source-enable is a new event even if the old streak was blocked.
-            if previous == "blocked" and enabled_at and streak[-1][0] <= enabled_at:
-                previous = None
             ops_message: str | None = None
             if error.status_code == 429:
                 n = trailing_count(streak, 429, enabled_at) + 1
@@ -342,8 +349,8 @@ def run_all_sources(
                 details=str(error),
             )
             summary.results.append(SourceResult(name=policy.name, status="error", details=str(error)))
-            current = [*streak, (run_at, "error", str(error))]
-            if not _failure_was_announced(streak) and _failure_was_announced(current):
+            current = [*announce_streak, (run_at, "error", str(error))]
+            if not _failure_was_announced(announce_streak) and _failure_was_announced(current):
                 notifier.notify_ops(f"[SOURCE_ERROR] {policy.name} - {error}")
 
     return summary

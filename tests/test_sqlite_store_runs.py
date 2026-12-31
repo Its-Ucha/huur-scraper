@@ -135,6 +135,22 @@ class StoreRunsTests(unittest.TestCase):
         self.assertEqual(rows["gone"], (recent, recent))
         self.assertEqual(rows["other"], (recent, recent))
 
+    def test_touch_listings_exclude_ids(self) -> None:
+        recent = "2026-12-20T00:00:00+00:00"
+        for lid in ("x", "y"):
+            self.store.upsert_listing(_listing(lid, "a", True))
+            with self.store._connect() as connection:
+                connection.execute(
+                    "UPDATE listings SET last_seen_at = ? WHERE source_listing_id = ?", (recent, lid)
+                )
+        now = "2026-12-21T00:00:00+00:00"
+        touched = self.store.touch_listings("a", since=recent, now=now, exclude_ids=["x"])
+        self.assertEqual(touched, 1)
+        with self.store._connect() as connection:
+            rows = {r["source_listing_id"]: r["last_seen_at"] for r in connection.execute(
+                "SELECT source_listing_id, last_seen_at FROM listings")}
+        self.assertEqual(rows, {"x": recent, "y": now})
+
     def test_known_listing_ids(self) -> None:
         self.store.upsert_listing(_listing("1", "a", True))
         self.store.upsert_listing(_listing("2", "a", False))

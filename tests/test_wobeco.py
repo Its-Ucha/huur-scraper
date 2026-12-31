@@ -69,10 +69,32 @@ class WobecoScraperTests(unittest.TestCase):
             self.assertEqual(self.scraper.search(), [])
         self.assertEqual(fetch.call_count, 1)
 
-    def test_non_list_values_stops(self) -> None:
+    def test_non_list_values_raises(self) -> None:
         with patch.object(self.scraper, "fetch_json", return_value={"values": None, "page": {"totalPages": 3}}) as fetch:
-            self.assertEqual(self.scraper.search(), [])
+            with self.assertRaises(ValueError):
+                self.scraper.search()
         self.assertEqual(fetch.call_count, 1)
+
+    def test_non_list_values_on_later_page_raises(self) -> None:
+        pages = [page(1, 3), {"values": "x", "page": {"totalPages": 3}}]
+        with patch.object(self.scraper, "fetch_json", side_effect=pages):
+            with self.assertRaises(ValueError):
+                self.scraper.search()
+
+    def test_bad_total_pages_raises(self) -> None:
+        for bad in ("3", 0, -1, None, True, 2.5):
+            payload = {"values": [], "page": {"totalPages": bad}}
+            with patch.object(self.scraper, "fetch_json", return_value=payload):
+                if bad is None:
+                    self.assertEqual(self.scraper.search(), [])
+                else:
+                    with self.assertRaises(ValueError, msg=repr(bad)):
+                        self.scraper.search()
+
+    def test_truncation_is_logged(self) -> None:
+        with patch.object(self.scraper, "fetch_json", return_value=page(1, 7)):
+            with self.assertLogs("src.scrapers.sites.wobeco", level="WARNING"):
+                self.scraper.search()
 
     def test_dedupes_across_pages(self) -> None:
         with patch.object(self.scraper, "fetch_json", return_value=page(2, 2)):
