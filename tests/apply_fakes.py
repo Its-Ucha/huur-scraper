@@ -38,8 +38,10 @@ class FakeAdapter(ApplyAdapter):
 
 
 class FakeService:
-    def __init__(self, adapter: ApplyAdapter, available: bool = True, auto_disable: bool = False):
+    def __init__(self, adapter: ApplyAdapter, available: bool = True, auto_disable: bool = False,
+                 options: dict | None = None):
         self.adapter = adapter
+        self._options = options or {}
         self.is_available = available
         self.auto_disable = auto_disable
         self.outcomes: list[tuple[str, str]] = []
@@ -51,7 +53,7 @@ class FakeService:
         return self.adapter
 
     def options(self, source: str) -> dict:
-        return {}
+        return dict(self._options)
 
     def record_outcome(self, source: str, state: str) -> bool:
         self.outcomes.append((source, state))
