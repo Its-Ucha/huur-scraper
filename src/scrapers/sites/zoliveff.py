@@ -3,14 +3,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-import time
 
 import httpx
 from bs4 import BeautifulSoup, Tag
 
-from src.filtering.municipalities import get_municipality
 from src.models.listing import Listing
 from src.scrapers.base import BaseScraper
+from src.scrapers.sites.city_slugs import CitySlugMixin
 
 
 logger = logging.getLogger(__name__)
@@ -26,7 +25,7 @@ _SKIP_WORDS = ("parkeer", "garage", "berging")
 _UNAVAILABLE_WORDS = ("verhuurd", "gereserveerd", "optie", "onder bod")
 
 
-class ZoLiveFFScraper(BaseScraper):
+class ZoLiveFFScraper(CitySlugMixin, BaseScraper):
     """Sites built on the "ZoLiveFF" CMS (123Wonen, Expat Rentals): server-rendered city pages.
 
     A city page (`city_path`) holds `.pandlist-container` cards, so the listings are in the HTML
@@ -39,42 +38,6 @@ class ZoLiveFFScraper(BaseScraper):
     """
 
     city_path = "/huurwoningen/in/{slug}"
-    default_slug = "s-gravenhage"
-    max_cities = 5
-    # The scope is read in turns: the window advances every `rotate_minutes`.
-    rotate_minutes = 20
-    clock = staticmethod(time.time)
-    # Municipality key -> the site's slugs, where the main place alone does not find its listings.
-    slug_overrides: dict[str, tuple[str, ...]] = {}
-
-    @staticmethod
-    def place_slug(place: str) -> str:
-        # "Rijswijk (ZH)" -> "rijswijk", "'s-Gravenhage" -> "s-gravenhage".
-        name = re.sub(r"\s*\(.*?\)\s*", " ", place).strip().lower().replace("'", "")
-        return re.sub(r"[^a-z0-9]+", "-", name).strip("-")
-
-    def city_slugs(self) -> list[str]:
-        slugs: set[str] = set()
-        for key in self.scope.municipalities:
-            if key in self.slug_overrides:
-                slugs.update(self.slug_overrides[key])
-                continue
-            municipality = get_municipality(key)
-            if municipality is None:
-                continue
-            slug = self.place_slug(municipality.main_place)
-            if slug:
-                slugs.add(slug)
-        ordered = sorted(slugs)
-        if not ordered:
-            return [self.default_slug]
-        if len(ordered) <= self.max_cities:
-            return ordered
-        # More cities than one run may read: take turns, so every city is read regularly.
-        offset = (int(self.clock() // 60) // self.rotate_minutes) % len(ordered)
-        chosen = (ordered[offset:] + ordered[:offset])[: self.max_cities]
-        logger.info("%s: scope has %d cities, reading %s this run", self.source_name, len(ordered), chosen)
-        return chosen
 
     def search(self, max_retries: int = 2) -> list[Listing]:
         unique: dict[str, Listing] = {}

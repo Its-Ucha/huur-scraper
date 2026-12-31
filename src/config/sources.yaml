@@ -36,6 +36,12 @@ sources:
     min_interval_seconds: 1200
     max_retries: 2
     auto_disable_on_block: true
+  # Disclaimer allows own, non-commercial use only: revisit (switch off or ask permission) before any paid or public use.
+  - name: vastgoed_nederland
+    mode: SCRAPE
+    min_interval_seconds: 1200
+    max_retries: 2
+    auto_disable_on_block: true
   # Verra's Apache returns 403 to the scraper's request even from a connection where
   # the site opens in a browser (2026-12-31). Off until another route exists (alert
   # intake or permission); do not work around the block.

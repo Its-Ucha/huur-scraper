@@ -9,6 +9,7 @@ from src.scrapers.sites.nrw_wonen import NRWonenScraper
 from src.scrapers.sites.interhouse import InterhouseScraper
 from src.scrapers.sites.rotsvast import RotsvastScraper
 from src.scrapers.sites.thehaguerealestate import TheHagueRealEstateScraper
+from src.scrapers.sites.vastgoed_nederland import VastgoedNederlandScraper
 from src.scrapers.sites.vbent import VBentScraper
 from src.scrapers.sites.verra import VerraScraper
 from src.scrapers.sites.vesteda import VestedaScraper
@@ -30,4 +31,5 @@ SOURCE_FACTORIES: dict[str, type[BaseScraper]] = {
     "interhouse": InterhouseScraper,
     "123wonen": Wonen123Scraper,
     "rotsvast": RotsvastScraper,
+    "vastgoed_nederland": VastgoedNederlandScraper,
 }
