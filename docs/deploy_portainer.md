@@ -68,7 +68,7 @@ Copy the token.
 ## 5) Check it works
 
 - Container logs (Portainer → Containers → huur-scraper → Logs) should show
-  `Synced 7 slash commands`, `Logged in as …`, `Scheduler started`, then a cycle about 30 s later.
+  `Synced 8 slash commands`, `Logged in as …`, `Scheduler started`, then a cycle about 30 s later.
 - In Discord: `/status`, `/profile`, `/listings`.
 - If the container keeps restarting, the logs start with `Config error: …` naming the
   variable to fix.
@@ -86,6 +86,7 @@ Copy the token.
 | `/profiles` | control | everyone's profiles |
 | `/scrape [sources]` | control | run a cycle now (also while paused) |
 | `/pause`, `/resume` | control | stop/start scheduled scraping (survives redeploys) |
+| `/source-enable source:<name>` | control | re-enable a source that was disabled after repeated 403s or is cooling down after a 429 |
 
 Every week (`LISTINGS_CLEAR_DAY`, default `monday`, at `LISTINGS_CLEAR_HOUR_UTC`, default
 `4`) the bot deletes its own messages from every profile channel. Pinned messages and messages
@@ -94,7 +95,9 @@ Set `LISTINGS_CLEAR_DAY=off` to disable. On the first start after this feature i
 nothing is deleted; the first cleanup happens at the next scheduled slot.
 
 Source error messages (`[SOURCE_ERROR]`, `[SOURCE_BLOCKED]`) are posted once when a
-source starts failing, and `[SOURCE_RECOVERED]` once when it works again.
+source starts failing, and `[SOURCE_RECOVERED]` once when it works again. A 429 puts the
+source in a cool-down (shown in `/status`). Two 403s in a row disable the source and post
+`[SOURCE_DISABLED]`; a control user brings it back with `/source-enable`.
 
 ## CLI inside the container
 
