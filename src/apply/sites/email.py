@@ -20,6 +20,7 @@ from src.models.listing import Listing
 DEFAULT_SUBJECT = "Reactie op {address}"
 MASK = "•••"
 AUTH_MESSAGE = "Gmail refused the login. Check the app password with /accounts."
+REFUSED_MESSAGE = "The mail server refused the recipient address."
 CONNECT_MESSAGE = "Couldn't reach the mail server."
 
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
@@ -145,7 +146,10 @@ class EmailAdapter(ApplyAdapter):
         smtp = _open_session(account, self.settings.request_timeout_seconds)
         try:
             ctx.checkpoint_submitting()
-            smtp.send_message(msg, to_addrs=[recipient, sender])
+            refused = smtp.send_message(msg, to_addrs=[recipient, sender])
         finally:
             _quit(smtp)
+        if refused and recipient in refused:
+            # Only the sender's copy went out. After the checkpoint, so it lands as submission_unknown.
+            raise RuntimeError(REFUSED_MESSAGE)
         return AdapterOutcome(f"Email sent to {recipient}")

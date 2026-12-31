@@ -174,6 +174,15 @@ class EmailApplicationTests(unittest.TestCase):
         self.assertEqual(result.state, SUBMISSION_UNKNOWN)
         self.assertEqual(smtp.send_message.call_count, 1)
 
+    def test_refused_recipient_is_not_reported_as_sent(self):
+        with patch("src.apply.sites.email.smtplib.SMTP") as smtp_cls:
+            smtp = smtp_cls.return_value
+            smtp.send_message.return_value = {"info@thres.nl": (553, b"bad")}
+            result = self.run_email_application()
+        self.assertEqual(result.state, SUBMISSION_UNKNOWN)
+        self.assertEqual(smtp.send_message.call_count, 1)
+        self.assertNotIn("info@thres.nl", result.detail)
+
     def test_auth_failure_needs_user_and_nothing_sent(self):
         with patch("src.apply.sites.email.smtplib.SMTP") as smtp_cls:
             smtp_cls.return_value.login.side_effect = smtplib.SMTPAuthenticationError(535, b"no")
