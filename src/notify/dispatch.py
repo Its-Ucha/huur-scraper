@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from src.filtering.rules import MatchResult, evaluate_listing
+from src.filtering.twins import same_home
 from src.models.listing import Listing
 from src.models.mark import MARK_STATES, NOT_INTERESTED, ListingMark
 from src.models.profile import Profile
@@ -47,6 +48,28 @@ def find_matches(
     return matches
 
 
+def fill_previous_rents(store: SQLiteStore, candidates: list[tuple[str, Listing]]) -> None:
+    # Only the newest row of a ref knows its predecessor; older rows would show a wrong "was".
+    newest: dict[str, Listing] = {}
+    for _, listing in candidates:
+        current = newest.get(listing.ref())
+        if current is None or (listing.last_seen_at or "") >= (current.last_seen_at or ""):
+            newest[listing.ref()] = listing
+    previous_rents = store.previous_rents(newest)
+    for ref, listing in newest.items():
+        listing.previous_rent = previous_rents.get(ref)
+
+
+def homes_seen_by(store: SQLiteStore, profile: Profile, marks: dict[str, ListingMark]) -> list[Listing]:
+    """Everything the profile was alerted about, plus the latest version of each marked listing."""
+    seen = store.get_alerted_listings(profile.id)
+    for ref in marks:
+        latest = store.get_latest_listing(ref)
+        if latest is not None:
+            seen.append(latest)
+    return seen
+
+
 def dispatch(
     store: SQLiteStore,
     profiles: Sequence[Profile],
@@ -64,18 +87,26 @@ def dispatch(
     if not active:
         return summary
     candidates = store.get_dispatch_candidates(seen_since=(now - stale_after).isoformat())
-    previous_rents = store.previous_rents(listing.ref() for _, listing in candidates)
-    for _, listing in candidates:
-        listing.previous_rent = previous_rents.get(listing.ref())
+    if not candidates:
+        return summary
+    fill_previous_rents(store, candidates)
 
     for profile in active:
         already_sent = store.get_alerted_keys(profile.id) if record else set()
         marks = store.get_marks(profile.id)
+        seen_homes: list[Listing] | None = None
         for key, listing, match in find_matches(candidates, profile):
             if key in already_sent:
                 continue
             mark = marks.get(listing.ref())
             if mark is not None and mark.state == NOT_INTERESTED:
+                if record:
+                    store.record_alert(profile.id, key, now.isoformat())
+                continue
+            if seen_homes is None:
+                seen_homes = homes_seen_by(store, profile, marks)
+            if any(same_home(listing, other) for other in seen_homes):
+                logger.info("Profile=%s listing=%s is a twin of a seen home; skipped", profile.id, listing.ref())
                 if record:
                     store.record_alert(profile.id, key, now.isoformat())
                 continue
@@ -97,6 +128,7 @@ def dispatch(
                 continue
             if record:
                 store.record_alert(profile.id, key, now.isoformat())
+            seen_homes.append(listing)
             summary.sent += 1
 
     logger.info(

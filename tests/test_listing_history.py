@@ -95,8 +95,8 @@ class ListingHistoryTests(unittest.TestCase):
         dispatch(self.store, [profile], notifier, dt.datetime.now(tz=dt.timezone.utc), stale_window(10))
         rents = {listing.rent_price: listing.previous_rent for _, listing, _ in notifier.listings}
         self.assertEqual(rents[2150], 2300)
-        # Same ref, so the superseded row carries it too; the embed hides an equal value.
-        self.assertEqual(rents[2300], 2300)
+        # Only the newest row of a ref knows its predecessor.
+        self.assertIsNone(rents[2300])
 
     def test_listing_embed_shows_previous_rent(self) -> None:
         listing = make_listing(rent_price=2150)

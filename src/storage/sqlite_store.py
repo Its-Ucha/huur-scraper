@@ -655,6 +655,18 @@ class SQLiteStore:
             ).fetchall()
         return {row["dedupe_key"] for row in rows}
 
+    def get_alerted_listings(self, profile_id: int) -> list[Listing]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT listings.* FROM listings
+                JOIN profile_alerts ON profile_alerts.dedupe_key = listings.dedupe_key
+                WHERE profile_alerts.profile_id = ?
+                """,
+                (profile_id,),
+            ).fetchall()
+        return [self._row_to_listing(row) for row in rows]
+
     def record_alert(self, profile_id: int, dedupe_key: str, sent_at: str) -> None:
         with self._connect() as connection:
             connection.execute(

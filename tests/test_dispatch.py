@@ -177,6 +177,60 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(marks["new"])
         self.assertEqual(marks["applied"].state, APPLIED)
 
+    def twin(self, source, **overrides):
+        values = dict(source_site=source, source_listing_id="x", title="Teststraat 1", city="Delft")
+        values.update(overrides)
+        return make_listing(**values)
+
+    def test_twin_of_alerted_listing_is_skipped_and_recorded(self) -> None:
+        self.store.upsert_listing(self.twin("alpha", rent_price=900))
+        self.assertEqual(self.run_dispatch().sent, 1)
+        self.store.upsert_listing(self.twin("beta", rent_price=920))
+        self.assertEqual(self.run_dispatch().sent, 0)
+        self.assertEqual(len(self.store.get_alerted_keys(self.delft.id)), 2)
+        self.assertEqual(self.run_dispatch().sent, 0)
+        self.assertEqual([listing.source_site for _, listing, _ in self.notifier.listings], ["alpha"])
+
+    def test_twin_of_marked_listing_is_skipped(self) -> None:
+        for state, title in ((NOT_INTERESTED, "Eerststraat 1"), (APPLIED, "Tweedestraat 2")):
+            self.store.upsert_listing(self.twin("alpha", source_listing_id=state, title=title))
+            self.store.set_mark(self.delft.id, f"alpha:{state}", state, "2026-10-06T00:00:00+00:00")
+            self.store.upsert_listing(self.twin("beta", source_listing_id=state, title=title, rent_price=910))
+        self.run_dispatch()
+        self.assertNotIn("beta", [listing.source_site for _, listing, _ in self.notifier.listings])
+
+    def test_two_new_twins_send_one(self) -> None:
+        self.store.upsert_listing(self.twin("alpha", rent_price=900))
+        self.store.upsert_listing(self.twin("beta", rent_price=910))
+        self.assertEqual(self.run_dispatch().sent, 1)
+        self.assertEqual(len(self.store.get_alerted_keys(self.delft.id)), 2)
+
+    def test_same_source_price_change_still_alerts(self) -> None:
+        self.store.upsert_listing(self.twin("alpha", rent_price=950))
+        self.run_dispatch()
+        self.store.upsert_listing(self.twin("alpha", rent_price=900))
+        self.assertEqual(self.run_dispatch().sent, 1)
+        self.assertEqual(self.notifier.listings[-1][1].previous_rent, 950)
+
+    def test_dry_run_records_no_twin_skip(self) -> None:
+        self.store.upsert_listing(self.twin("alpha", rent_price=900))
+        self.run_dispatch()
+        self.store.upsert_listing(self.twin("beta", rent_price=910))
+        before = len(self.notifier.listings)
+        self.run_dispatch(record=False)
+        # A dry run ignores recorded alerts, so alpha is shown again; beta is a twin of it.
+        sent = [listing.source_site for _, listing, _ in self.notifier.listings[before:]]
+        self.assertEqual(sent, ["alpha"])
+        self.assertEqual(len(self.store.get_alerted_keys(self.delft.id)), 1)
+
+    def test_only_newest_row_of_a_ref_gets_previous_rent(self) -> None:
+        rich = self.make_profile(owner_user_id=44, channel_id=102, max_rent_eur=5000)
+        for rent in (2300, 2150, 2000):
+            self.store.upsert_listing(make_listing(source_listing_id="a", rent_price=rent))
+        self.run_dispatch(profiles=[rich])
+        previous = {listing.rent_price: listing.previous_rent for _, listing, _ in self.notifier.listings}
+        self.assertEqual(previous, {2300: None, 2150: None, 2000: 2150})
+
     def test_stale_window_covers_slowest_source(self) -> None:
         self.assertEqual(stale_window(10), dt.timedelta(minutes=30))
         self.assertEqual(stale_window(10, slowest_source_seconds=3600), dt.timedelta(hours=3))
