@@ -5,6 +5,7 @@ from pathlib import Path
 from src.apply.config import ApplyConfig, load_apply_configs
 from src.apply.models import (
     ALLOWED_TRANSITIONS,
+    CANCELLED,
     SUBMISSION_UNKNOWN,
     SUBMITTED,
     SUBMITTING,
@@ -27,6 +28,10 @@ class TransitionTableTests(unittest.TestCase):
     def test_submitting_can_only_end_submitted_or_unknown(self) -> None:
         self.assertEqual(ALLOWED_TRANSITIONS[SUBMITTING], {SUBMITTED, SUBMISSION_UNKNOWN})
         self.assertEqual(ALLOWED_TRANSITIONS[SUBMITTED], frozenset())
+
+    def test_unclear_send_cannot_be_cancelled(self) -> None:
+        # A cancelled row reopens on a new Apply tap, which would send a second time.
+        self.assertNotIn(CANCELLED, ALLOWED_TRANSITIONS[SUBMISSION_UNKNOWN])
 
 
 class ApplyConfigTests(unittest.TestCase):
@@ -56,7 +61,66 @@ class ApplyConfigTests(unittest.TestCase):
         )
         self.assertFalse(load_apply_configs(path)["a"].enabled)
 
+    def write(self, text: str) -> Path:
+        path = Path(self.tmp.name) / "sources.yaml"
+        path.write_text(text, encoding="utf-8")
+        return path
 
+    def test_malformed_blocks_are_skipped_and_good_ones_load(self) -> None:
+        path = self.write(
+            "sources:\n"
+            "  - {name: no_adapter, apply: {enabled: true, to: secret@example.com}}\n"
+            "  - {name: plain_string, apply: email}\n"
+            "  - {name: number_adapter, apply: {adapter: 5}}\n"
+            "  - {name: good, apply: {adapter: email, to: x@example.com}}\n"
+            "  - just-a-string\n"
+            "  - {apply: {adapter: email}}\n"
+        )
+        with self.assertLogs("src.apply.config", level="WARNING") as logs:
+            configs = load_apply_configs(path)
+        self.assertEqual(list(configs), ["good"])
+        self.assertEqual(configs["good"].options, {"to": "x@example.com"})
+        output = "\n".join(logs.output)
+        for source in ("no_adapter", "plain_string", "number_adapter"):
+            self.assertIn(source, output)
+        self.assertNotIn("secret@example.com", output)
+
+    def test_null_or_odd_sources_give_no_configs(self) -> None:
+        for text in ("sources:\n", "sources: email\n", "- a\n- b\n", ""):
+            with self.subTest(text=text):
+                self.assertEqual(load_apply_configs(self.write(text)), {})
+
+    def test_enabled_accepts_bools_and_true_false_strings(self) -> None:
+        path = self.write(
+            "sources:\n"
+            "  - {name: a, apply: {adapter: email, enabled: 'false'}}\n"
+            "  - {name: b, apply: {adapter: email, enabled: 'FALSE'}}\n"
+            "  - {name: c, apply: {adapter: email, enabled: 'True'}}\n"
+            "  - {name: d, apply: {adapter: email, enabled: true}}\n"
+            "  - {name: e, apply: {adapter: email, enabled: false}}\n"
+            "  - {name: f, apply: {adapter: email}}\n"
+        )
+        configs = load_apply_configs(path)
+        self.assertEqual(
+            {name: config.enabled for name, config in configs.items()},
+            {"a": False, "b": False, "c": True, "d": True, "e": False, "f": True},
+        )
+
+    def test_unclear_enabled_value_disables_with_warning(self) -> None:
+        path = self.write(
+            "sources:\n"
+            "  - {name: a, apply: {adapter: email, enabled: 'off-ish'}}\n"
+            "  - {name: b, apply: {adapter: email, enabled: 1}}\n"
+            "  - {name: c, apply: {adapter: email, enabled: }}\n"
+        )
+        with self.assertLogs("src.apply.config", level="WARNING") as logs:
+            configs = load_apply_configs(path)
+        self.assertEqual({name: config.enabled for name, config in configs.items()},
+                         {"a": False, "b": False, "c": False})
+        output = "\n".join(logs.output)
+        for source in ("a", "b", "c"):
+            self.assertIn(f"source {source}", output)
+        self.assertNotIn("off-ish", output)
 
 
 class RealSourcesApplyConfigTests(unittest.TestCase):

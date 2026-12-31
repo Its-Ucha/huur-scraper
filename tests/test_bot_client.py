@@ -336,7 +336,7 @@ class HuurBotApplyTests(unittest.IsolatedAsyncioTestCase):
 
     def test_apply_status_line(self) -> None:
         off = self.make_bot()
-        self.assertEqual(off.apply_status_line(), f"Off ({off.apply_service.disabled_reason()})")
+        self.assertEqual(off.apply_status_line(), "Off · Applying is switched off (APPLY_ENABLED)")
         on = self.make_bot(apply_enabled=True)
         on.apply_worker.enqueue(1)
         self.assertEqual(on.apply_status_line(), "On · queue 1")
@@ -387,6 +387,49 @@ class HuurBotApplyTests(unittest.IsolatedAsyncioTestCase):
                 await bot.start_apply()
         self.assertEqual(calls, [first.id, second.id])
         bot.apply_worker.start.assert_called_once()
+
+    def test_malformed_apply_block_does_not_stop_the_bot_when_off(self) -> None:
+        path = Path(self.tmp.name) / "sources.yaml"
+        for text in ("sources:\n  - {name: a, apply: {enabled: true}}\n",
+                     "sources:\n  - {name: a, apply: email}\n",
+                     "sources:\n"):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                with patch("src.apply.service.REGISTRY_FILE", path):
+                    bot = self.make_bot()
+                self.assertFalse(bot.apply_service.enabled)
+                self.assertIsNone(bot.apply_store)
+
+    async def test_failed_reconcile_switches_applying_off_and_tells_ops(self) -> None:
+        bot = self.make_bot(apply_enabled=True, users=[42], apply_block=True)
+        self.assertTrue(bot.apply_service.available("thehaguerealestate", 42))
+        ops_threads: list[threading.Thread] = []
+        original_notify = bot.notifier.notify_ops
+
+        def notify_ops(text, mention_user_ids=()):
+            ops_threads.append(threading.current_thread())
+            original_notify(text, mention_user_ids)
+
+        bot.notifier.notify_ops = notify_ops
+        bot.apply_store.reconcile_on_start = MagicMock(side_effect=sqlite3.OperationalError("locked"))
+        bot.apply_worker.start = MagicMock()
+        with self.assertLogs("src.bot.client", level="ERROR"):
+            await bot.start_apply()
+        bot.apply_worker.start.assert_not_called()
+        self.assertEqual(
+            bot.notifier.ops, ["[APPLY_ERROR] startup reconcile failed; applying is off until restart"]
+        )
+        self.assertIsNot(ops_threads[0], threading.main_thread())
+        self.assertFalse(bot.apply_service.enabled)
+        self.assertFalse(bot.apply_service.available("thehaguerealestate", 42))
+        reason = bot.apply_service.disabled_reason()
+        self.assertIsNotNone(reason)
+        self.assertIn("restart", reason)
+        self.assertEqual(bot.apply_status_line(), f"Off · {reason.rstrip('.')}")
+        view = bot.listing_view(
+            make_listing(source_site="thehaguerealestate"), None, make_profile(owner_user_id=42)
+        )
+        self.assertNotIn("ls:apply:thehaguerealestate:1", [c.custom_id for c in view.children])
 
     async def test_start_apply_does_nothing_when_off(self) -> None:
         bot = self.make_bot()

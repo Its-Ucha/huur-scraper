@@ -196,7 +196,7 @@ async def handle_application_button(bot, interaction: discord.Interaction, actio
         "retry": (FAILED, AWAITING_USER),
         "notsent": (SUBMISSION_UNKNOWN,),
         "sent": (SUBMISSION_UNKNOWN,),
-        "dismiss": (FAILED, AWAITING_USER, SUBMISSION_UNKNOWN),
+        "dismiss": (FAILED, AWAITING_USER),
     }[action]
     if action in ("retry", "notsent"):
         source = application.listing_ref.split(":", 1)[0]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from src.apply.base import AdapterOutcome, ApplyAdapter
 from src.apply.config import ApplyConfig
@@ -109,6 +110,36 @@ class ApplyServiceTests(unittest.TestCase):
         self.assertIn("APPLY_SECRET_KEY is missing or invalid; applying is off", logs.output[0])
         self.assertFalse(svc.enabled)
         self.assertEqual(svc.disabled_reason(), "APPLY_SECRET_KEY is missing or invalid.")
+
+    def test_unreadable_apply_yaml_still_builds_service(self):
+        path = Path(self.tmp.name) / "sources.yaml"
+        for text in ("sources: [\n  - {name: a, apply: {to: secret@example.com\n",
+                     "sources:\n  - {name: a, apply: {enabled: true}}\n",
+                     "sources:\n  - {name: a, apply: email}\n",
+                     "sources:\n"):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                with patch("src.apply.service.REGISTRY_FILE", path):
+                    svc = ApplyService.from_settings(make_settings(apply_enabled=False), self.store)
+                self.assertEqual(svc.configs, {})
+                self.assertFalse(svc.enabled)
+
+    def test_unreadable_apply_yaml_logs_without_contents(self):
+        path = Path(self.tmp.name) / "sources.yaml"
+        path.write_text("sources: [\n  - {name: a, apply: {to: secret@example.com\n", encoding="utf-8")
+        with patch("src.apply.service.REGISTRY_FILE", path), \
+                self.assertLogs("src.apply.service", level="WARNING") as logs:
+            svc = ApplyService.from_settings(make_settings(apply_enabled=False), self.store)
+        self.assertEqual(svc.configs, {})
+        self.assertNotIn("secret@example.com", "\n".join(logs.output))
+
+    def test_mark_unavailable_switches_applying_off(self):
+        svc = self.service()
+        self.assertTrue(svc.available(SOURCE, 42))
+        svc.mark_unavailable("Applying hit an error at startup.")
+        self.assertFalse(svc.enabled)
+        self.assertFalse(svc.available(SOURCE, 42))
+        self.assertEqual(svc.disabled_reason(), "Applying hit an error at startup.")
 
     def test_valid_key_builds_box_even_when_off(self):
         key = SecretBox.generate_key()

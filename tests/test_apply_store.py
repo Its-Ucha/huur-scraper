@@ -8,6 +8,7 @@ from pathlib import Path
 
 from src.apply.crypto import SecretBox
 from src.apply.models import (
+    CANCELLED,
     FAILED,
     QUEUED,
     SUBMITTED,
@@ -106,6 +107,15 @@ class ApplyStoreTests(unittest.TestCase):
         app, _ = self.apply.create_application(1, "alpha:1", "k", "email", None)
         with self.assertRaises(InvalidTransitionError):
             self.apply.transition(app.id, SUBMITTED)
+
+    def test_unclear_send_cannot_be_cancelled_or_reopened_by_a_tap(self) -> None:
+        app, _ = self.apply.create_application(1, "alpha:1", "k", "email", 555)
+        self.apply.transition(app.id, SUBMITTING)
+        self.apply.transition(app.id, SUBMISSION_UNKNOWN)
+        with self.assertRaises(InvalidTransitionError):
+            self.apply.transition(app.id, CANCELLED)
+        again, created = self.apply.create_application(1, "alpha:1", "k", "email", 556)
+        self.assertEqual((again.id, again.state, created), (app.id, SUBMISSION_UNKNOWN, False))
 
     def test_submitted_sets_timestamp_and_events(self) -> None:
         app, _ = self.apply.create_application(1, "alpha:1", "k", "email", None)

@@ -33,6 +33,8 @@ PAUSED_KEY = "paused"
 LISTINGS_CLEARED_AT_KEY = "listings_cleared_at"
 CLEAR_CHECK_MINUTES = 15
 FIRST_RUN_DELAY_SECONDS = 30
+RECONCILE_FAILED_OPS = "[APPLY_ERROR] startup reconcile failed; applying is off until restart"
+RECONCILE_FAILED_REASON = "Applying hit an error at startup and is off until the bot restarts."
 
 
 def _utc_now() -> dt.datetime:
@@ -125,7 +127,8 @@ class HuurBot(discord.Client):
 
     def apply_status_line(self) -> str:
         if not self.apply_service.enabled:
-            return f"Off ({self.apply_service.disabled_reason()})"
+            reason = (self.apply_service.disabled_reason() or "").rstrip(".")
+            return f"Off · {reason}" if reason else "Off"
         queue = self.apply_worker.queue_length
         return f"Dry run · queue {queue}" if self.settings.apply_dry_run else f"On · queue {queue}"
 
@@ -151,6 +154,14 @@ class HuurBot(discord.Client):
             now_unknown, still_queued = await asyncio.to_thread(self.apply_store.reconcile_on_start)
         except Exception:  # noqa: BLE001
             logger.exception("Applying could not be restored on start; worker not started")
+            # Without the worker a tap would be accepted and never run, so switch applying
+            # off: the Apply buttons disappear and /status shows why.
+            self.apply_service.mark_unavailable(RECONCILE_FAILED_REASON)
+            if self.notifier is not None:
+                try:
+                    await asyncio.to_thread(self.notifier.notify_ops, RECONCILE_FAILED_OPS)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Posting the apply startup error to ops failed")
             return
         for application in now_unknown:
             result = ApplyResult(SUBMISSION_UNKNOWN, "Bot restarted while sending; check the site")

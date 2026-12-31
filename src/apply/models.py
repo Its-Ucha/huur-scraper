@@ -16,7 +16,8 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     SUBMITTING: frozenset({SUBMITTED, SUBMISSION_UNKNOWN}),
     FAILED: frozenset({QUEUED, CANCELLED}),
     AWAITING_USER: frozenset({QUEUED, CANCELLED}),
-    SUBMISSION_UNKNOWN: frozenset({SUBMITTED, QUEUED, CANCELLED}),
+    # No CANCELLED: a cancelled row reopens on a new Apply tap, which could send twice.
+    SUBMISSION_UNKNOWN: frozenset({SUBMITTED, QUEUED}),
     SUBMITTED: frozenset(),
     CANCELLED: frozenset({QUEUED}),
 }

@@ -41,6 +41,8 @@ class ApplyService:
         self.configs = configs
         self.factories = factories
         self.box = box
+        # Set when applying had to stop at runtime (e.g. the startup reconcile failed).
+        self._unavailable_reason: str | None = None
         self._auto_disabled = {
             source for source in configs if store.get_state(_disabled_key(source)) == "1"
         }
@@ -53,18 +55,35 @@ class ApplyService:
         except InvalidKeyError:
             if settings.apply_enabled:
                 LOGGER.warning("APPLY_SECRET_KEY is missing or invalid; applying is off")
-        return cls(settings, store, load_apply_configs(REGISTRY_FILE), APPLY_FACTORIES, box)
+        try:
+            configs = load_apply_configs(REGISTRY_FILE)
+        except Exception as error:  # noqa: BLE001 - a bad apply block must never stop the bot
+            # Only the error type: YAML parser messages quote the file's contents.
+            LOGGER.warning(
+                "Could not read the apply blocks in sources.yaml (%s); applying is off for every source",
+                type(error).__name__,
+            )
+            configs = {}
+        return cls(settings, store, configs, APPLY_FACTORIES, box)
 
     @property
     def enabled(self) -> bool:
-        return self.settings.apply_enabled and self.box is not None
+        return (
+            self.settings.apply_enabled
+            and self.box is not None
+            and self._unavailable_reason is None
+        )
 
     def disabled_reason(self) -> str | None:
         if not self.settings.apply_enabled:
             return "Applying is switched off (APPLY_ENABLED)."
         if self.box is None:
             return "APPLY_SECRET_KEY is missing or invalid."
-        return None
+        return self._unavailable_reason
+
+    def mark_unavailable(self, reason: str) -> None:
+        """Switches applying off until restart; `reason` is shown by /status and the apply commands."""
+        self._unavailable_reason = reason
 
     def user_allowed(self, user_id: int) -> bool:
         return user_id in self.settings.apply_user_ids

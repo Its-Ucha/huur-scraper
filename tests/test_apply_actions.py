@@ -338,6 +338,14 @@ class ApplicationButtonTests(ApplyActionsBase):
         self.assertEqual(self.apply_store.get_application(app.id).state, CANCELLED)
         self.assertEqual(self.worker.enqueued, [])
 
+    def test_dismiss_on_unclear_send_is_refused(self) -> None:
+        app = self.make_app(SUBMISSION_UNKNOWN)
+        interaction = self.press(app, "dismiss")
+        self.assertEqual(interaction.followup.send.call_args.args[0], "This application has already moved on.")
+        self.assertEqual(self.apply_store.get_application(app.id).state, SUBMISSION_UNKNOWN)
+        self.assertEqual(self.worker.enqueued, [])
+        interaction.edit_original_response.assert_not_called()
+
     def test_sent_submits_marks_and_pins(self) -> None:
         app = self.make_app(SUBMISSION_UNKNOWN)
         self.press(app, "sent")
