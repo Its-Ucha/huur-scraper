@@ -14,17 +14,25 @@ class IkwilhurenScraper(MvgmScraper):
     # The national offer is 100+ pages, newest first by default. Reading only the
     # newest pages each cycle catches new listings without crawling the whole site.
     max_pages = 3
+    stops_early = True
 
     def search(self, max_retries: int = 2) -> list[Listing]:
+        self.partial = False
         unique: dict[str, Listing] = {}
         for page in range(1, self.max_pages + 1):  # page=0 and page=1 are both the first page
             soup = self.fetch_soup("/aanbod/", max_retries=max_retries, params={"page": page})
             cards = soup.select(".card-woning")
+            page_ids: list[str] = []
             for card in cards:
                 listing = self.parse_card(card)
                 if listing is not None:
                     unique.setdefault(listing.source_listing_id, listing)
+                    page_ids.append(listing.source_listing_id)
             if not cards:
+                break
+            # Newest first: a page with nothing new means the older pages hold nothing new either.
+            if not self.full_read and page_ids and all(i in self.known_ids for i in page_ids):
+                self.partial = True
                 break
         return list(unique.values())
 

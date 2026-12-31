@@ -195,6 +195,52 @@ class IkwilhurenParseTests(unittest.TestCase):
             self.assertEqual(self.scraper.search(max_retries=0), [])
         fetch.assert_called_once()
 
+    def card_with_id(self, object_id: str):
+        return self.card().replace("c8f3f9b67afd06bc41205313df7776d7", object_id)
+
+    def test_stops_after_page_with_only_known_ids(self) -> None:
+        self.scraper.stops_early = True
+        self.scraper.known_ids = frozenset({"c8f3f9b67afd06bc41205313df7776d7"})
+        self.scraper.full_read = False
+        with patch.object(IkwilhurenScraper, "fetch_soup", side_effect=[_page(self.card())]) as fetch:
+            listings = self.scraper.search(max_retries=0)
+        fetch.assert_called_once()
+        self.assertEqual(len(listings), 1)
+        self.assertTrue(self.scraper.partial)
+
+    def test_unknown_id_on_page_continues_to_next_page(self) -> None:
+        self.scraper.known_ids = frozenset({"c8f3f9b67afd06bc41205313df7776d7"})
+        self.scraper.full_read = False
+        new_id = "a" * 32
+        pages = [_page(self.card(), self.card_with_id(new_id)), _page(self.card()), _page(self.card())]
+        with patch.object(IkwilhurenScraper, "fetch_soup", side_effect=pages) as fetch:
+            self.scraper.search(max_retries=0)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertTrue(self.scraper.partial)
+
+    def test_full_read_reads_every_page(self) -> None:
+        self.scraper.known_ids = frozenset({"c8f3f9b67afd06bc41205313df7776d7"})
+        self.scraper.full_read = True
+        pages = [_page(self.card()), _page(self.card()), _page(self.card())]
+        with patch.object(IkwilhurenScraper, "fetch_soup", side_effect=pages) as fetch:
+            self.scraper.search(max_retries=0)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertFalse(self.scraper.partial)
+
+    def test_first_run_without_known_ids_reads_every_page(self) -> None:
+        self.scraper.full_read = False  # known_ids stays empty
+        pages = [_page(self.card()), _page(self.card()), _page(self.card())]
+        with patch.object(IkwilhurenScraper, "fetch_soup", side_effect=pages) as fetch:
+            self.scraper.search(max_retries=0)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertFalse(self.scraper.partial)
+
+    def test_partial_resets_on_next_search(self) -> None:
+        self.scraper.partial = True
+        with patch.object(IkwilhurenScraper, "fetch_soup", side_effect=[_page()]):
+            self.scraper.search(max_retries=0)
+        self.assertFalse(self.scraper.partial)
+
 
 if __name__ == "__main__":
     unittest.main()

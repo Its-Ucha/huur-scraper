@@ -28,6 +28,7 @@ ERROR_ALERT_AFTER = dt.timedelta(minutes=45)
 INTERVAL_GRACE = dt.timedelta(seconds=60)
 PRUNE_EVERY = dt.timedelta(hours=24)
 PRUNE_KEEP = dt.timedelta(days=30)
+FULL_READ_EVERY = dt.timedelta(hours=6)
 DISABLED_DETAILS = "disabled (403)"
 
 
@@ -106,6 +107,15 @@ def _prune_old_runs(store: SQLiteStore, now: dt.datetime) -> None:
         logger.info("Pruned %d old source_runs rows", deleted)
     except Exception:  # noqa: BLE001
         logger.exception("Pruning source_runs failed")
+
+
+def _full_read_due(full_read_at: str | None, now: dt.datetime) -> bool:
+    if not full_read_at:
+        return True
+    try:
+        return now - dt.datetime.fromisoformat(full_read_at) > FULL_READ_EVERY
+    except ValueError:
+        return True
 
 
 def _wait_remaining(last_attempt: str | None, min_interval_seconds: int, now: str) -> dt.timedelta | None:
@@ -203,6 +213,11 @@ def run_all_sources(
         scraper = factory(settings, scope)
         try:
             logger.info("Running source=%s", policy.name)
+            full_read_at = store.get_state(f"source_full_read_at:{policy.name}") or None
+            if getattr(scraper, "stops_early", False):
+                scraper.known_ids = frozenset(store.known_listing_ids(policy.name))
+                scraper.full_read = _full_read_due(full_read_at, now_dt)
+            started = _now()
             listings = scraper.search(max_retries=policy.max_retries)
             logger.info("Source=%s returned %d listings", policy.name, len(listings))
 
@@ -215,6 +230,12 @@ def run_all_sources(
             )
 
             details = f"listings={len(listings)},changed={changed_count}"
+            if getattr(scraper, "partial", False):
+                # Listings on the pages we skipped were not seen; keep them dispatchable.
+                store.touch_listings(policy.name, since=full_read_at or started, now=_now())
+                details += ",partial=1"
+            else:
+                store.set_state(f"source_full_read_at:{policy.name}", started)
             store.write_source_run(
                 source_site=policy.name,
                 run_at=_now(),

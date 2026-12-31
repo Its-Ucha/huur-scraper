@@ -384,6 +384,90 @@ class RunnerTests(unittest.TestCase):
             summary = self.run_once()
         self.assertEqual(self.result(summary, "alpha").status, "ok")
 
+    def early_stopper(self, seen: dict, pages):
+        """A stops_early scraper: `pages` is a list of listing batches, read until one adds nothing new."""
+        clock = self
+
+        class _Scraper:
+            stops_early = True
+            known_ids = frozenset()
+            full_read = True
+            partial = False
+
+            def __init__(self, settings, scope=None) -> None:
+                pass
+
+            def search(self, max_retries: int = 0):
+                seen["full_read"] = self.full_read
+                seen["known_ids"] = self.known_ids
+                self.partial = False
+                out = []
+                for index, page in enumerate(pages):
+                    out.extend(
+                        make_listing(
+                            source_site="alpha",
+                            source_listing_id=i,
+                            last_seen_at=clock.clock.isoformat(),
+                        )
+                        for i in page
+                    )
+                    if not self.full_read and all(i in self.known_ids for i in page):
+                        self.partial = index < len(pages) - 1
+                        break
+                return out
+
+        return _Scraper
+
+    def test_full_read_at_written_after_full_read(self) -> None:
+        seen: dict = {}
+        self.factories["alpha"] = self.early_stopper(seen, [["a"], ["b"]])
+        self.run_once(selected={"alpha"})
+        self.assertTrue(seen["full_read"])
+        self.assertEqual(self.store.get_state("source_full_read_at:alpha"), self.clock.isoformat())
+
+    def test_full_read_at_written_for_plain_sources_too(self) -> None:
+        self.run_once(selected={"beta"})
+        self.assertEqual(self.store.get_state("source_full_read_at:beta"), self.clock.isoformat())
+
+    def test_full_read_at_not_written_on_block(self) -> None:
+        self.factories["alpha"] = raising(SourceBlockedError("403", 403))
+        self.run_once(selected={"alpha"})
+        self.assertIsNone(self.store.get_state("source_full_read_at:alpha"))
+
+    def test_partial_read_touches_listings_and_marks_details(self) -> None:
+        seen: dict = {}
+        self.factories["alpha"] = self.early_stopper(seen, [["a"], ["b"]])
+        self.run_once(selected={"alpha"})  # 12:10 full read stores a and b
+        full_read_at = self.store.get_state("source_full_read_at:alpha")
+        self.factories["alpha"] = self.early_stopper(seen, [["a"], ["b"]])
+        summary = self.run_once(selected={"alpha"})  # 12:20 stops after page 1, which only has a
+        self.assertFalse(seen["full_read"])
+        self.assertEqual(seen["known_ids"], frozenset({"a", "b"}))
+        result = self.result(summary, "alpha")
+        self.assertEqual(result.details, "listings=1,changed=0,partial=1")
+        self.assertEqual(self.store.get_state("source_full_read_at:alpha"), full_read_at)
+        since = (self.clock - dt.timedelta(minutes=5)).isoformat()
+        candidates = {listing.source_listing_id for _key, listing in self.store.get_dispatch_candidates(since)}
+        self.assertEqual(candidates, {"a", "b"})  # b was on an unread page and stays dispatchable
+
+    def test_full_read_due_after_six_hours(self) -> None:
+        seen: dict = {}
+        self.factories["alpha"] = self.early_stopper(seen, [["a"], ["b"]])
+        self.run_once(selected={"alpha"})
+        self.clock += dt.timedelta(hours=5, minutes=40)
+        self.run_once(selected={"alpha"})  # 5h50 after the full read
+        self.assertFalse(seen["full_read"])
+        self.clock += dt.timedelta(minutes=20)
+        self.run_once(selected={"alpha"})  # 6h20 after
+        self.assertTrue(seen["full_read"])
+
+    def test_unparsable_full_read_at_means_full_read(self) -> None:
+        seen: dict = {}
+        self.store.set_state("source_full_read_at:alpha", "garbage")
+        self.factories["alpha"] = self.early_stopper(seen, [["a"]])
+        self.run_once(selected={"alpha"})
+        self.assertTrue(seen["full_read"])
+
     def test_source_block_states_lists_only_affected(self) -> None:
         self.store.set_state("source_disabled:alpha", "1")
         self.store.set_state(

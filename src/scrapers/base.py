@@ -29,6 +29,12 @@ class SourceBlockedError(Exception):
 
 class BaseScraper:
     source_name: str = "base"
+    # Paged scrapers that may stop once a page has nothing new set this. The runner
+    # then fills known_ids/full_read before search(); the scraper sets partial.
+    stops_early: bool = False
+    known_ids: frozenset[str] = frozenset()
+    full_read: bool = True
+    partial: bool = False
 
     def __init__(self, settings: Settings, scope: SearchScope | None = None) -> None:
         self.settings = settings
