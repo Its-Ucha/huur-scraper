@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import httpx
 from bs4 import BeautifulSoup
 
 from src.config import Settings
@@ -101,39 +102,82 @@ class RotsvastScraperTests(unittest.TestCase):
     def test_empty_container_is_ok(self) -> None:
         self.assertEqual(self.scraper.parse_page(page()), [])
 
-    def _paged(self, known: frozenset[str], full_read: bool) -> tuple[Mock, list]:
+    def test_available_from_date(self) -> None:
+        dated = card().replace("Direct beschikbaar", "Beschikbaar vanaf 01-02-2027")
+        self.assertEqual(self.scraper.parse_page(page(dated))[0].available_from, "2027-02-01")
+        self.assertIsNone(self.scraper.parse_page(page(card()))[0].available_from)
+
+    def test_kk_inside_a_word_is_not_a_sale_price(self) -> None:
+        listings = self.scraper.parse_page(page(card(price="&euro;1.250 p.m. (dakkapel)")))
+        self.assertEqual([item.rent_price for item in listings], [1250])
+
+    @staticmethod
+    def numbered(n: int, *, label: str = "Topwoning") -> BeautifulSoup:
+        return page(*[card(slug=f"s-delft-h{n}0{i}", title=f"S{n}{i}", label=label) for i in range(2)])
+
+    def _search(self, pages: list, *, known: frozenset[str] = frozenset(), full_read: bool) -> tuple[Mock, list]:
         self.scraper.known_ids = known
         self.scraper.full_read = full_read
-        pages = [
-            page(*[card(slug=f"s-delft-h{n}0{i}", title=f"S{i}") for i in range(2)])
-            for n in range(1, 6)
-        ]
-        with patch.object(self.scraper, "fetch_soup", side_effect=pages) as fetch, patch.object(
-            self.scraper, "jitter_sleep"
-        ):
-            result = self.scraper.search(max_retries=0)
+        with patch.object(self.scraper, "fetch_soup", side_effect=pages) as fetch:
+            result = self.scraper.search(max_retries=2)
         return fetch, result
 
-    def test_stops_early_on_known_page(self) -> None:
-        fetch, result = self._paged(frozenset({"h101", "h100"}), full_read=False)
-        self.assertEqual(fetch.call_count, 1)
-        self.assertTrue(self.scraper.partial)
-        self.assertEqual(len(result), 2)
+    @staticmethod
+    def _status_error(status: int) -> httpx.HTTPStatusError:
+        request = httpx.Request("GET", "https://www.rotsvast.nl/huren/page/9/")
+        response = httpx.Response(status, request=request, text="rv_guard" if status == 503 else "")
+        return httpx.HTTPStatusError(str(status), request=request, response=response)
 
-    def test_full_read_fetches_max_pages(self) -> None:
-        fetch, result = self._paged(frozenset({"h101", "h100"}), full_read=True)
+    def test_known_promoted_first_page_does_not_stop_the_read(self) -> None:
+        # Promoted cards ("Topwoning") lead the list, so an all-known page 1 says nothing about page 2.
+        pages = [self.numbered(1), self.numbered(2, label="Nieuw"), self.numbered(3)]
+        fetch, result = self._search(pages, known=frozenset({"h100", "h101"}), full_read=False)
         self.assertEqual(fetch.call_count, 3)
-        self.assertFalse(self.scraper.partial)
+        self.assertIn("h200", {item.source_listing_id for item in result})
         self.assertEqual(len(result), 6)
-        urls = [call.args[0] for call in fetch.call_args_list]
+        self.assertTrue(self.scraper.partial)  # never a full read, so the runner touches the rest
         self.assertEqual(
-            urls,
-            [
-                "/huren/",
-                "/huren/page/2/",
-                "/huren/page/3/",
-            ],
+            [call.args[0] for call in fetch.call_args_list], ["/huren/", "/huren/page/2/", "/huren/page/3/"]
         )
+
+    def test_full_read_reads_full_read_max_pages(self) -> None:
+        pages = [self.numbered(n) for n in range(1, 20)]
+        fetch, result = self._search(pages, full_read=True)
+        self.assertEqual(fetch.call_count, RotsvastScraper.full_read_max_pages)
+        self.assertEqual(RotsvastScraper.full_read_max_pages, 12)
+        self.assertEqual(len(result), 24)
+        self.assertFalse(self.scraper.partial)
+
+    def test_404_past_the_last_page_ends_the_read(self) -> None:
+        pages = [self.numbered(1), self.numbered(2), self._status_error(404)]
+        fetch, result = self._search(pages, full_read=True)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(len(result), 4)
+        self.assertFalse(self.scraper.partial)
+
+    def test_guard_page_on_a_later_page_ends_the_read_without_retries(self) -> None:
+        pages = [self.numbered(1), self.numbered(2), self._status_error(503)]
+        fetch, result = self._search(pages, full_read=True)
+        self.assertEqual(len(result), 4)
+        self.assertEqual([call.kwargs["max_retries"] for call in fetch.call_args_list], [2, 0, 0])
+
+    def test_first_page_errors_still_raise(self) -> None:
+        for status in (404, 503):
+            with self.subTest(status=status):
+                with self.assertRaises(httpx.HTTPStatusError):
+                    self._search([self._status_error(status)], full_read=True)
+
+    def test_page_of_only_skipped_cards_does_not_end_the_read(self) -> None:
+        parking = page(card(slug="parkeerplaats-delft-h900", title="Parkeerplaats"))
+        fetch, result = self._search([self.numbered(1), parking, self.numbered(3)], full_read=False)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(len(result), 4)
+
+    def test_empty_page_ends_the_read(self) -> None:
+        fetch, result = self._search([self.numbered(1), page(), self.numbered(3)], full_read=True)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(len(result), 2)
+        self.assertFalse(self.scraper.partial)
 
 
 if __name__ == "__main__":
