@@ -21,12 +21,15 @@ def parse_retry_after(value: str | None, now: dt.datetime) -> int | None:
     text = value.strip()
     if not text:
         return None
-    if text.lstrip("-").isdigit():
-        seconds = int(text)
+    if text.isascii() and text.isdigit():
+        try:
+            seconds = int(text)
+        except ValueError:
+            return None
         return seconds if seconds > 0 else None
     try:
         when = parsedate_to_datetime(text)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, IndexError):
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=dt.timezone.utc)
