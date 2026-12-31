@@ -52,10 +52,10 @@ class StoreStateTests(unittest.TestCase):
             self.store.get_failure_streaks(),
             {
                 "alpha": [
-                    ("2026-10-05T10:10:00+00:00", "error"),
-                    ("2026-10-05T10:20:00+00:00", "blocked"),
+                    ("2026-10-05T10:10:00+00:00", "error", ""),
+                    ("2026-10-05T10:20:00+00:00", "blocked", ""),
                 ],
-                "gamma": [("2026-10-05T10:00:00+00:00", "error")],
+                "gamma": [("2026-10-05T10:00:00+00:00", "error", "")],
             },
         )
 

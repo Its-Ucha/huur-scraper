@@ -47,15 +47,15 @@ def _now() -> str:
     return dt.datetime.now(tz=dt.timezone.utc).isoformat()
 
 
-def _streak_age(streak: list[tuple[str, str]], until: str) -> dt.timedelta:
+def _streak_age(streak: list[tuple[str, str, str]], until: str) -> dt.timedelta:
     return dt.datetime.fromisoformat(until) - dt.datetime.fromisoformat(streak[0][0])
 
 
-def _failure_was_announced(streak: list[tuple[str, str]]) -> bool:
+def _failure_was_announced(streak: list[tuple[str, str, str]]) -> bool:
     """Whether the failure streak ending in the previous run produced an ops alert."""
     if not streak:
         return False
-    if any(status == "blocked" for _, status in streak):
+    if any(status == "blocked" for _, status, _details in streak):
         return True
     return _streak_age(streak, streak[-1][0]) >= ERROR_ALERT_AFTER
 
@@ -192,7 +192,7 @@ def run_all_sources(
                 details=str(error),
             )
             summary.results.append(SourceResult(name=policy.name, status="error", details=str(error)))
-            current = [*streak, (run_at, "error")]
+            current = [*streak, (run_at, "error", str(error))]
             if not _failure_was_announced(streak) and _failure_was_announced(current):
                 notifier.notify_ops(f"[SOURCE_ERROR] {policy.name} - {error}")
 

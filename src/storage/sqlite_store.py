@@ -94,6 +94,9 @@ class SQLiteStore:
                 """
             )
             connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_source_runs_site_id ON source_runs(source_site, id)"
+            )
+            connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS bot_state (
                     key TEXT PRIMARY KEY,
@@ -270,8 +273,8 @@ class SQLiteStore:
                 (key, value),
             )
 
-    def get_failure_streaks(self) -> dict[str, list[tuple[str, str]]]:
-        """Return each source's failed runs since its last good run as (run_at, status), oldest first.
+    def get_failure_streaks(self) -> dict[str, list[tuple[str, str, str]]]:
+        """Return each source's failed runs since its last good run as (run_at, status, details), oldest first.
 
         Sources whose latest run did not fail are left out.
         """
@@ -284,17 +287,62 @@ class SQLiteStore:
                     FROM source_runs
                     GROUP BY source_site
                 )
-                SELECT runs.source_site, runs.run_at, runs.status
+                SELECT runs.source_site, runs.run_at, runs.status, runs.details
                 FROM source_runs AS runs
                 JOIN last_good ON last_good.source_site = runs.source_site
                 WHERE runs.id > last_good.id
                 ORDER BY runs.source_site, runs.id
                 """
             ).fetchall()
-        streaks: dict[str, list[tuple[str, str]]] = {}
+        streaks: dict[str, list[tuple[str, str, str]]] = {}
         for row in rows:
-            streaks.setdefault(row["source_site"], []).append((row["run_at"], row["status"]))
+            streaks.setdefault(row["source_site"], []).append(
+                (row["run_at"], row["status"], row["details"] or "")
+            )
         return streaks
+
+    def prune_source_runs(self, before: str) -> int:
+        """Delete source_runs rows older than `before`, returning how many were deleted.
+
+        Each source keeps its latest row and its last good row (the one
+        get_failure_streaks measures streaks from), whatever their age.
+        """
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM source_runs
+                WHERE run_at < ?
+                  AND id NOT IN (
+                      SELECT MAX(id) FROM source_runs GROUP BY source_site
+                  )
+                  AND id NOT IN (
+                      SELECT MAX(id) FROM source_runs
+                      WHERE status NOT IN ('blocked', 'error')
+                      GROUP BY source_site
+                  )
+                """,
+                (before,),
+            )
+            return cursor.rowcount
+
+    def known_listing_ids(self, source_site: str) -> set[str]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT source_listing_id FROM listings WHERE source_site = ?", (source_site,)
+            ).fetchall()
+        return {row["source_listing_id"] for row in rows}
+
+    def touch_listings(self, source_site: str, since: str, now: str) -> int:
+        """Mark a source's recently seen, available listings as seen now (last_changed_at is untouched)."""
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE listings SET last_seen_at = ?
+                WHERE source_site = ? AND is_available = 1 AND last_seen_at >= ?
+                """,
+                (now, source_site, since),
+            )
+            return cursor.rowcount
 
     def get_last_attempts(self) -> dict[str, str]:
         """Return each source's latest run_at that actually contacted the site (ok, blocked or error)."""
