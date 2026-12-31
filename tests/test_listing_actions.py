@@ -11,6 +11,7 @@ import discord
 
 from src.bot.checks import owns_alert_channel
 from src.bot.listing_actions import (
+    APPLY,
     UNDO,
     ListingActionButton,
     action_custom_id,
@@ -38,13 +39,26 @@ class ListingViewTests(unittest.TestCase):
         view = build_listing_view(make_listing(), ListingMark(APPLIED, "2026-10-06T00:00:00+00:00"))
         self.assertEqual(custom_ids(view), ["ls:undo:alpha:1"])
 
+    def test_can_apply_adds_apply_first(self) -> None:
+        view = build_listing_view(make_listing(), None, can_apply=True)
+        self.assertEqual(
+            custom_ids(view), ["ls:apply:alpha:1", "ls:applied:alpha:1", "ls:not_interested:alpha:1"]
+        )
+        self.assertEqual(view.children[0].item.label, "Apply")
+
+    def test_marked_listing_never_shows_apply(self) -> None:
+        view = build_listing_view(
+            make_listing(), ListingMark(APPLIED, "2026-10-06T00:00:00+00:00"), can_apply=True
+        )
+        self.assertEqual(custom_ids(view), ["ls:undo:alpha:1"])
+
     def test_too_long_ref_gets_no_buttons(self) -> None:
         with self.assertLogs("src.bot.listing_actions", level="WARNING"):
             self.assertIsNone(build_listing_view(make_listing(source_listing_id="x" * 90), None))
 
     def test_template_matches_every_action(self) -> None:
         pattern = ListingActionButton.__discord_ui_compiled_template__
-        for action in (APPLIED, NOT_INTERESTED, UNDO):
+        for action in (APPLIED, NOT_INTERESTED, UNDO, APPLY):
             match = pattern.fullmatch(action_custom_id(action, "ikwilhuren:some-street:12"))
             self.assertEqual((match["action"], match["ref"]), (action, "ikwilhuren:some-street:12"))
         self.assertIsNone(pattern.fullmatch("ls:maybe:alpha:1"))

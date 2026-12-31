@@ -89,7 +89,10 @@ class HuurBot(discord.Client):
 
         ops_channel = await self._resolve_ops_channel()
         self.notifier = DiscordNotifier(
-            asyncio.get_running_loop(), self.resolve_channel, ops_channel, view_factory=build_listing_view
+            asyncio.get_running_loop(),
+            self.resolve_channel,
+            ops_channel,
+            view_factory=lambda listing, mark, profile: build_listing_view(listing, mark),
         )
         await asyncio.to_thread(seed_profile_from_settings, self.store, self.settings)
         self.warn_if_ops_in_profile_channel(ops_channel)

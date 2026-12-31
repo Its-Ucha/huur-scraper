@@ -28,7 +28,7 @@ FIELD_VALUE_LIMIT = 1024
 ALLOWED_MENTIONS = discord.AllowedMentions(users=True, roles=False, everyone=False)
 ChannelResolver = Callable[[int], Awaitable[object | None]]
 # Builds the action buttons for an alert; must run on the event loop.
-ViewFactory = Callable[[Listing, ListingMark | None], discord.ui.View | None]
+ViewFactory = Callable[[Listing, ListingMark | None, Profile], discord.ui.View | None]
 
 
 def truncate(text: str, limit: int) -> str:
@@ -88,7 +88,10 @@ def build_not_interested_embed(listing: Listing, mark: ListingMark) -> discord.E
 
 
 def build_listing_embed(
-    listing: Listing, match: MatchResult, mark: ListingMark | None = None
+    listing: Listing,
+    match: MatchResult,
+    mark: ListingMark | None = None,
+    applied_note: str | None = None,
 ) -> discord.Embed:
     if mark is not None and mark.state == NOT_INTERESTED:
         return build_not_interested_embed(listing, mark)
@@ -133,7 +136,7 @@ def build_listing_embed(
     if mark is not None and mark.state == APPLIED:
         embed.color = APPLIED_COLOR
         embed.description = f"✅ You applied on {_format_marked_at(mark.marked_at)}"
-        embed.set_footer(text=f"{label} · Applied")
+        embed.set_footer(text=f"{label} · {applied_note or 'Applied'}")
     return embed
 
 
@@ -165,7 +168,7 @@ class DiscordNotifier:
     ) -> None:
         content = f"<@{profile.owner_user_id}>" if match.is_hard_match else None
         embed = build_listing_embed(listing, match, mark)
-        self._run(self._send_listing(profile.channel_id, content, embed, listing, mark))
+        self._run(self._send_listing(profile, content, embed, listing, mark))
 
     def notify_ops(self, text: str, mention_user_ids: Sequence[int] = ()) -> None:
         if self.ops_channel is None:
@@ -183,16 +186,17 @@ class DiscordNotifier:
 
     async def _send_listing(
         self,
-        channel_id: int,
+        profile: Profile,
         content: str | None,
         embed: discord.Embed,
         listing: Listing,
         mark: ListingMark | None,
     ) -> None:
+        channel_id = profile.channel_id
         channel = await self.resolve_channel(channel_id)
         if channel is None:
             raise ChannelUnavailableError(f"channel {channel_id} not found")
-        view = self.view_factory(listing, mark) if self.view_factory is not None else None
+        view = self.view_factory(listing, mark, profile) if self.view_factory is not None else None
         try:
             await channel.send(content=content, embed=embed, view=view, allowed_mentions=ALLOWED_MENTIONS)
         except (discord.NotFound, discord.Forbidden) as error:
