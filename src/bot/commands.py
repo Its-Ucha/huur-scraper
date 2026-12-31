@@ -188,8 +188,9 @@ def register_commands(bot: HuurBot) -> None:
         if profile is None:
             return
         details = await asyncio.to_thread(bot.apply_store.get_applicant, profile.id)
+        linked = await asyncio.to_thread(bot.apply_store.account_sites, profile.id)
         await interaction.followup.send(
-            ephemeral=True, **applicant_panel_message(bot, profile, details)
+            ephemeral=True, **applicant_panel_message(bot, profile, details, linked)
         )
 
     @tree.command(name="accounts", description="Link the email and site accounts used when applying")
@@ -197,7 +198,8 @@ def register_commands(bot: HuurBot) -> None:
         profile = await apply_profile(interaction)
         if profile is None:
             return
-        await interaction.followup.send(ephemeral=True, **accounts_panel_message(bot, profile))
+        linked = await asyncio.to_thread(bot.apply_store.account_sites, profile.id)
+        await interaction.followup.send(ephemeral=True, **accounts_panel_message(bot, profile, linked))
 
     @tree.command(name="applications", description="Show your latest applications")
     async def applications(interaction: discord.Interaction) -> None:

@@ -57,6 +57,9 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         self.tmp.cleanup()
 
+    def linked(self) -> set[str]:
+        return self.apply_store.account_sites(self.profile.id)
+
     def embed_text(self, message: dict) -> str:
         embed = message["embed"]
         return "\n".join(f"{f.name} {f.value}" for f in embed.fields) + (embed.description or "")
@@ -111,13 +114,13 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ready_to_apply_lists_sources(self) -> None:
         full = Applicant(full_name="Jan", email="a@b.nl", phone="06", motivation="hi")
-        self.assertIn("none yet", self.embed_text(applicant_panel_message(self.bot, self.profile, full)))
+        self.assertIn("none yet", self.embed_text(applicant_panel_message(self.bot, self.profile, full, self.linked())))
         self.apply_store.save_account(
             self.profile.id, SiteAccount(SMTP_SITE, "a@gmail.com", PASSWORD, GMAIL_HOST, GMAIL_PORT)
         )
-        self.assertIn("mail_source", self.embed_text(applicant_panel_message(self.bot, self.profile, full)))
+        self.assertIn("mail_source", self.embed_text(applicant_panel_message(self.bot, self.profile, full, self.linked())))
         self.assertIn(
-            "none yet", self.embed_text(applicant_panel_message(self.bot, self.profile, Applicant()))
+            "none yet", self.embed_text(applicant_panel_message(self.bot, self.profile, Applicant(), self.linked()))
         )
 
     async def test_panel_buttons(self) -> None:
@@ -178,11 +181,11 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.apply_store.get_account(self.profile.id, SMTP_SITE))
 
     async def test_accounts_panel_and_remove(self) -> None:
-        self.assertIn("not linked", self.embed_text(accounts_panel_message(self.bot, self.profile)))
+        self.assertIn("not linked", self.embed_text(accounts_panel_message(self.bot, self.profile, self.linked())))
         self.apply_store.save_account(
             self.profile.id, SiteAccount(SMTP_SITE, "a@gmail.com", PASSWORD, GMAIL_HOST, GMAIL_PORT)
         )
-        message = accounts_panel_message(self.bot, self.profile)
+        message = accounts_panel_message(self.bot, self.profile, self.linked())
         self.assertNotIn("not linked", self.embed_text(message))
         self.assertNotIn("a@gmail.com", self.embed_text(message))
         interaction = fake_interaction()
@@ -192,7 +195,7 @@ class ApplicantViewTests(unittest.IsolatedAsyncioTestCase):
     async def test_accounts_panel_lists_portal_sites(self) -> None:
         portal = type("Portal", (), {"account_site": "portal_x", "required_fields": frozenset()})
         self.bot.apply_service.adapter_class.return_value = portal
-        self.assertIn("portal_x", self.embed_text(accounts_panel_message(self.bot, self.profile)))
+        self.assertIn("portal_x", self.embed_text(accounts_panel_message(self.bot, self.profile, self.linked())))
 
 
 if __name__ == "__main__":

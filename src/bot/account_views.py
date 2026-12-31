@@ -23,8 +23,8 @@ def portal_sites(bot) -> list[str]:
     return sites
 
 
-def accounts_panel_message(bot, profile) -> dict:
-    linked = bot.apply_store.account_sites(profile.id)
+def accounts_panel_message(bot, profile, linked: set[str]) -> dict:
+    """`linked` is the profile's account sites, fetched by the async caller (no DB access here)."""
 
     def line(label: str, site: str) -> str:
         return f"**{label}:** {'linked' if site in linked else 'not linked'}"
@@ -56,8 +56,9 @@ class AccountsPanel(OwnerView):
             await interaction.response.edit_message(content=GONE_TEXT, embed=None, view=None)
             return
         await asyncio.to_thread(self.bot.apply_store.delete_account, profile.id, SMTP_SITE)
+        linked = await asyncio.to_thread(self.bot.apply_store.account_sites, profile.id)
         await interaction.response.edit_message(
-            content="Email removed.", **accounts_panel_message(self.bot, profile)
+            content="Email removed.", **accounts_panel_message(self.bot, profile, linked)
         )
 
 
@@ -90,6 +91,7 @@ class SmtpModal(discord.ui.Modal, title="Link your Gmail"):
             return
         await asyncio.to_thread(self.bot.apply_store.save_account, self.profile.id, account)
         logger.info("Linked email account for profile=%s", self.profile.id)
+        linked = await asyncio.to_thread(self.bot.apply_store.account_sites, self.profile.id)
         await interaction.edit_original_response(
-            content="Email linked.", **accounts_panel_message(self.bot, self.profile)
+            content="Email linked.", **accounts_panel_message(self.bot, self.profile, linked)
         )

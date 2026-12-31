@@ -34,9 +34,8 @@ MASKED_FIELDS = (
 PRESENCE_FIELDS = (("motivation", "Motivation"), ("signature", "Signature"))
 
 
-def ready_sources(bot, profile, applicant: Applicant | None) -> list[str]:
+def ready_sources(bot, linked: set[str], applicant: Applicant | None) -> list[str]:
     applicant = applicant or Applicant()
-    linked = bot.apply_store.account_sites(profile.id)
     ready = []
     for source in bot.apply_service.configured_sources():
         adapter = bot.apply_service.adapter_class(source)
@@ -48,13 +47,14 @@ def ready_sources(bot, profile, applicant: Applicant | None) -> list[str]:
     return ready
 
 
-def applicant_panel_message(bot, profile, applicant: Applicant | None) -> dict:
+def applicant_panel_message(bot, profile, applicant: Applicant | None, linked: set[str]) -> dict:
+    """`linked` is the profile's account sites, fetched by the async caller (no DB access here)."""
     current = applicant or Applicant()
     lines = [f"**{label}:** {mask(getattr(current, name))}" for name, label in MASKED_FIELDS]
     lines += [
         f"**{label}:** {'set' if getattr(current, name) else NOT_SET}" for name, label in PRESENCE_FIELDS
     ]
-    ready = ready_sources(bot, profile, applicant)
+    ready = ready_sources(bot, linked, applicant)
     embed = discord.Embed(
         title="Your applicant details",
         description="\n".join(lines),
@@ -111,16 +111,18 @@ class ConfirmDeleteApplicantView(OwnerView):
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await asyncio.to_thread(self.bot.apply_store.delete_applicant_data, self.profile.id)
         logger.info("Deleted applicant data of profile=%s", self.profile.id)
+        linked = await asyncio.to_thread(self.bot.apply_store.account_sites, self.profile.id)
         await interaction.response.edit_message(
-            content="Applicant data deleted.", **applicant_panel_message(self.bot, self.profile, None)
+            content="Applicant data deleted.", **applicant_panel_message(self.bot, self.profile, None, linked)
         )
         self.stop()
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         applicant = await asyncio.to_thread(self.bot.apply_store.get_applicant, self.profile.id)
+        linked = await asyncio.to_thread(self.bot.apply_store.account_sites, self.profile.id)
         await interaction.response.edit_message(
-            content=None, **applicant_panel_message(self.bot, self.profile, applicant)
+            content=None, **applicant_panel_message(self.bot, self.profile, applicant, linked)
         )
         self.stop()
 
@@ -160,8 +162,9 @@ class ApplicantModal(discord.ui.Modal):
         current = await asyncio.to_thread(store.get_applicant, self.profile.id)
         updated = replace(current or Applicant(), **values)
         await asyncio.to_thread(store.save_applicant, self.profile.id, updated)
+        linked = await asyncio.to_thread(store.account_sites, self.profile.id)
         await interaction.response.edit_message(
-            content="Saved.", **applicant_panel_message(self.bot, self.profile, updated)
+            content="Saved.", **applicant_panel_message(self.bot, self.profile, updated, linked)
         )
 
 
