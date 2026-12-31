@@ -17,6 +17,20 @@ from src.scrapers.scope import SearchScope
 
 
 _BLOCK_STATUSES = {403, 429}
+DUTCH_MONTHS = {
+    "januari": 1,
+    "februari": 2,
+    "maart": 3,
+    "april": 4,
+    "mei": 5,
+    "juni": 6,
+    "juli": 7,
+    "augustus": 8,
+    "september": 9,
+    "oktober": 10,
+    "november": 11,
+    "december": 12,
+}
 _TRANSPORT_RETRY_WAIT = 15
 logger = logging.getLogger(__name__)
 
@@ -45,6 +59,9 @@ class BaseScraper:
     known_ids: frozenset[str] = frozenset()
     full_read: bool = True
     partial: bool = False
+    # Pages a paged scraper reads per run, and how deep the 6-hourly full read may go.
+    max_pages: int = 1
+    full_read_max_pages: int | None = None
 
     def __init__(self, settings: Settings, scope: SearchScope | None = None) -> None:
         self.settings = settings
@@ -52,6 +69,11 @@ class BaseScraper:
 
     def search(self) -> list[Listing]:
         raise NotImplementedError
+
+    def page_limit(self) -> int:
+        if self.full_read:
+            return max(self.full_read_max_pages or 0, self.max_pages)
+        return self.max_pages
 
     def default_headers(self, headers: dict[str, str] | None = None) -> dict[str, str]:
         merged = {
@@ -225,6 +247,25 @@ class BaseScraper:
         # "987,-", "€ 1.300,- /mnd": dots are thousands separators, cents come after the comma.
         match = re.search(r"\d[\d.]*", text or "")
         return int(match.group(0).replace(".", "")) if match else None
+
+    @staticmethod
+    def parse_available_from(text: str | None) -> str | None:
+        """'Beschikbaar vanaf 1 november 2026' / '01-11-2026' -> ISO date; other text kept as-is."""
+        cleaned = re.sub(r"(?i)^beschikbaar vanaf\s*", "", (text or "").strip())
+        if not cleaned:
+            return None
+        numeric = re.fullmatch(r"(\d{1,2})-(\d{1,2})-(\d{4})", cleaned)
+        written = re.fullmatch(r"(\d{1,2})\s+([a-z]+)\s+(\d{4})", cleaned.lower())
+        try:
+            if numeric:
+                day, month, year = (int(part) for part in numeric.groups())
+                return dt.date(year, month, day).isoformat()
+            if written and written.group(2) in DUTCH_MONTHS:
+                day, year = int(written.group(1)), int(written.group(3))
+                return dt.date(year, DUTCH_MONTHS[written.group(2)], day).isoformat()
+        except ValueError:
+            pass
+        return cleaned
 
     @staticmethod
     def jitter_sleep(min_seconds: float, max_seconds: float) -> None:

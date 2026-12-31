@@ -129,5 +129,35 @@ class RequestWithBackoffTimeoutTests(unittest.TestCase):
 		self.assertEqual(fresh.validators, {key: {"etag": '"v3"'}})
 
 
+class PageLimitTests(unittest.TestCase):
+	def test_default_is_one_page(self):
+		self.assertEqual(_scraper().page_limit(), 1)
+
+	def test_full_read_goes_deeper(self):
+		scraper = _scraper()
+		scraper.max_pages = 3
+		scraper.full_read_max_pages = 12
+		scraper.full_read = True
+		self.assertEqual(scraper.page_limit(), 12)
+		scraper.full_read = False
+		self.assertEqual(scraper.page_limit(), 3)
+
+	def test_without_full_read_depth_both_read_max_pages(self):
+		scraper = _scraper()
+		scraper.max_pages = 3
+		for full_read in (True, False):
+			scraper.full_read = full_read
+			self.assertEqual(scraper.page_limit(), 3)
+
+
+class ParseAvailableFromTests(unittest.TestCase):
+	def test_lives_on_base_scraper(self):
+		parse = BaseScraper.parse_available_from
+		self.assertEqual(parse("Beschikbaar vanaf 01-02-2027"), "2027-02-01")
+		self.assertEqual(parse("Beschikbaar vanaf 1 november 2026"), "2026-11-01")
+		self.assertEqual(parse("Direct beschikbaar"), "Direct beschikbaar")
+		self.assertIsNone(parse(None))
+
+
 if __name__ == "__main__":
 	unittest.main()

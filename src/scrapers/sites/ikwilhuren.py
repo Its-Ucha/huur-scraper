@@ -19,7 +19,7 @@ class IkwilhurenScraper(MvgmScraper):
     def search(self, max_retries: int = 2) -> list[Listing]:
         self.partial = False
         unique: dict[str, Listing] = {}
-        for page in range(1, self.max_pages + 1):  # page=0 and page=1 are both the first page
+        for page in range(1, self.page_limit() + 1):  # page=0 and page=1 are both the first page
             soup = self.fetch_soup("/aanbod/", max_retries=max_retries, params={"page": page})
             cards = soup.select(".card-woning")
             page_ids: list[str] = []

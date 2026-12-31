@@ -451,6 +451,39 @@ class RunnerTests(unittest.TestCase):
         candidates = {listing.source_listing_id for _key, listing in self.store.get_dispatch_candidates(since)}
         self.assertEqual(candidates, {"a", "b"})  # b was on an unread page and stays dispatchable
 
+    def test_non_full_run_reading_every_page_is_not_a_full_read(self) -> None:
+        seen: dict = {}
+        self.factories["alpha"] = self.early_stopper(seen, [["a"], ["b"]])
+        self.run_once(selected={"alpha"})  # 12:10 full read stores a and b
+        full_read_at = self.store.get_state("source_full_read_at:alpha")
+        # Every page is new, so the scraper reads to its page cap and never sets partial.
+        self.factories["alpha"] = self.early_stopper(seen, [["c"], ["d"]])
+        with patch.object(self.store, "touch_listings", wraps=self.store.touch_listings) as touch:
+            summary = self.run_once(selected={"alpha"})
+        self.assertFalse(seen["full_read"])
+        self.assertEqual(self.result(summary, "alpha").details, "listings=2,changed=2,partial=1")
+        self.assertEqual(self.store.get_state("source_full_read_at:alpha"), full_read_at)
+        self.assertEqual(touch.call_args.kwargs["since"], full_read_at)
+        self.assertEqual(set(touch.call_args.kwargs["exclude_ids"]), {"c", "d"})
+        since = (self.clock - dt.timedelta(minutes=5)).isoformat()
+        candidates = {listing.source_listing_id for _key, listing in self.store.get_dispatch_candidates(since)}
+        self.assertEqual(candidates, {"a", "b", "c", "d"})
+
+    def test_full_read_that_reports_partial_is_not_stamped(self) -> None:
+        seen: dict = {}
+
+        class _Partial(self.early_stopper(seen, [["a"]])):
+            def search(self, max_retries: int = 0):
+                out = super().search(max_retries)
+                self.partial = True
+                return out
+
+        self.factories["alpha"] = _Partial
+        summary = self.run_once(selected={"alpha"})
+        self.assertTrue(seen["full_read"])
+        self.assertIsNone(self.store.get_state("source_full_read_at:alpha"))
+        self.assertTrue(self.result(summary, "alpha").details.endswith(",partial=1"))
+
     def test_full_read_due_after_six_hours(self) -> None:
         seen: dict = {}
         self.factories["alpha"] = self.early_stopper(seen, [["a"], ["b"]])

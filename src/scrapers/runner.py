@@ -236,11 +236,12 @@ def run_all_sources(
         try:
             logger.info("Running source=%s", policy.name)
             full_read_at = store.get_state(f"source_full_read_at:{policy.name}") or None
-            if getattr(scraper, "stops_early", False):
+            stops_early = getattr(scraper, "stops_early", False)
+            if stops_early:
                 scraper.known_ids = frozenset(store.known_listing_ids(policy.name))
                 scraper.full_read = _full_read_due(full_read_at, now_dt)
             # The 6-hourly full read of a paged source must see every page, so it sends no validators.
-            conditional = policy.conditional and not (getattr(scraper, "stops_early", False) and scraper.full_read)
+            conditional = policy.conditional and not (stops_early and scraper.full_read)
             if conditional:
                 scraper.validators = _read_validators(store, policy.name)
             started = _now()
@@ -259,7 +260,11 @@ def run_all_sources(
                 store.set_state(f"source_validators:{policy.name}", json.dumps(scraper.validators))
 
             details = f"listings={len(listings)},changed={changed_count}"
-            if getattr(scraper, "partial", False):
+            partial = getattr(scraper, "partial", False)
+            # A paged source's run is a full read only when the runner asked for one and the
+            # scraper read it through; a normal run that reaches its page cap saw only part.
+            full = (scraper.full_read and not partial) if stops_early else not partial
+            if not full:
                 # Listings on the pages we skipped were not seen; keep them dispatchable.
                 # The ones read this run were upserted fresh, so their old rows stay untouched.
                 store.touch_listings(
