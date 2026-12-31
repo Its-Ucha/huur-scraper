@@ -31,13 +31,16 @@ class UpsertResult:
 
 
 class SQLiteStore:
+    # The apply worker may write while a scrape cycle is writing.
+    BUSY_TIMEOUT_SECONDS = 10
+
     def __init__(self, database_path: Path) -> None:
         self.database_path = database_path
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database_path)
+        connection = sqlite3.connect(self.database_path, timeout=self.BUSY_TIMEOUT_SECONDS)
         connection.row_factory = sqlite3.Row
         # WAL makes the per-listing commits cheap; NORMAL is still crash-safe in WAL mode.
         connection.execute("PRAGMA synchronous = NORMAL")
@@ -115,6 +118,59 @@ class SQLiteStore:
                     paused INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS applicants (
+                    profile_id INTEGER PRIMARY KEY,
+                    data_encrypted BLOB NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS site_accounts (
+                    profile_id INTEGER NOT NULL,
+                    site TEXT NOT NULL,
+                    username_encrypted BLOB NOT NULL,
+                    secret_encrypted BLOB NOT NULL,
+                    session_encrypted BLOB,
+                    updated_at TEXT NOT NULL,
+                    last_login_ok_at TEXT,
+                    PRIMARY KEY (profile_id, site)
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS applications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    profile_id INTEGER NOT NULL,
+                    listing_ref TEXT NOT NULL,
+                    dedupe_key TEXT NOT NULL,
+                    adapter TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    alert_message_id INTEGER,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    submitted_at TEXT,
+                    UNIQUE (profile_id, listing_ref)
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS application_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    application_id INTEGER NOT NULL,
+                    at TEXT NOT NULL,
+                    from_state TEXT NOT NULL,
+                    to_state TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
@@ -455,6 +511,8 @@ class SQLiteStore:
         with self._connect() as connection:
             connection.execute("DELETE FROM profile_alerts WHERE profile_id = ?", (profile_id,))
             connection.execute("DELETE FROM listing_marks WHERE profile_id = ?", (profile_id,))
+            connection.execute("DELETE FROM applicants WHERE profile_id = ?", (profile_id,))
+            connection.execute("DELETE FROM site_accounts WHERE profile_id = ?", (profile_id,))
             connection.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
 
     def get_alerted_keys(self, profile_id: int) -> set[str]:
