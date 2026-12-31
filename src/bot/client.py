@@ -7,6 +7,11 @@ import logging
 import discord
 from discord.ext import tasks
 
+from src.apply.models import SUBMISSION_UNKNOWN, ApplyResult
+from src.apply.runner import NOT_FOUND_DETAIL, NOT_QUEUED_DETAIL, run_application
+from src.apply.service import ApplyService
+from src.apply.worker import ApplyWorker
+from src.bot.apply_actions import ApplicationButton, post_apply_result
 from src.bot.checks import last_scheduled_clear
 from src.bot.listing_actions import ListingActionButton, build_listing_view
 from src.bot.seeding import seed_profile_from_settings
@@ -18,6 +23,7 @@ from src.scrapers.factories import REGISTRY_FILE, SOURCE_FACTORIES
 from src.scrapers.registry import load_source_policies, slowest_scrape_interval_seconds
 from src.scrapers.runner import RunSummary, run_all_sources
 from src.scrapers.scope import SearchScope
+from src.storage.apply_store import ApplyStore
 from src.storage.sqlite_store import SQLiteStore
 
 
@@ -44,6 +50,12 @@ class HuurBot(discord.Client):
         self.store = store
         self.tree = discord.app_commands.CommandTree(self)
         self.notifier: Notifier | None = None
+        self.apply_service = ApplyService.from_settings(settings, store)
+        self.apply_store = (
+            ApplyStore(store, self.apply_service.box) if self.apply_service.box else None
+        )
+        self.apply_worker = ApplyWorker(self._run_apply_job, self._on_apply_result)
+        self._apply_task: asyncio.Task | None = None
         self.last_cycle_at: dt.datetime | None = None
         self.exit_code = 0
         self._cycle_lock = asyncio.Lock()
@@ -74,7 +86,7 @@ class HuurBot(discord.Client):
         from src.bot.commands import register_commands
 
         register_commands(self)
-        self.add_dynamic_items(ListingActionButton)
+        self.add_dynamic_items(ListingActionButton, ApplicationButton)
         guild = discord.Object(id=self.settings.discord_guild_id)
         self.tree.copy_global_to(guild=guild)
         synced = await self.tree.sync(guild=guild)
@@ -92,7 +104,7 @@ class HuurBot(discord.Client):
             asyncio.get_running_loop(),
             self.resolve_channel,
             ops_channel,
-            view_factory=lambda listing, mark, profile: build_listing_view(listing, mark),
+            view_factory=self.listing_view,
         )
         await asyncio.to_thread(seed_profile_from_settings, self.store, self.settings)
         self.warn_if_ops_in_profile_channel(ops_channel)
@@ -105,6 +117,50 @@ class HuurBot(discord.Client):
         )
         if self.settings.listings_clear_weekday is not None:
             self.clear_loop.start()
+        await self.start_apply()
+
+    def listing_view(self, listing, mark, profile) -> discord.ui.View | None:
+        can_apply = self.apply_service.available(listing.source_site, profile.owner_user_id)
+        return build_listing_view(listing, mark, can_apply=can_apply)
+
+    def apply_status_line(self) -> str:
+        if not self.apply_service.enabled:
+            return f"Off ({self.apply_service.disabled_reason()})"
+        queue = self.apply_worker.queue_length
+        return f"Dry run · queue {queue}" if self.settings.apply_dry_run else f"On · queue {queue}"
+
+    def _run_apply_job(self, application_id: int) -> ApplyResult:
+        return run_application(
+            application_id,
+            store=self.store,
+            apply_store=self.apply_store,
+            service=self.apply_service,
+            settings=self.settings,
+        )
+
+    async def _on_apply_result(self, application_id: int, result: ApplyResult) -> None:
+        # A duplicate enqueue finds the application already handled; nothing to report.
+        if result.detail in (NOT_QUEUED_DETAIL, NOT_FOUND_DETAIL):
+            return
+        await post_apply_result(self, application_id, result)
+
+    async def start_apply(self) -> None:
+        if not self.apply_service.enabled:
+            return
+        try:
+            now_unknown, still_queued = await asyncio.to_thread(self.apply_store.reconcile_on_start)
+        except Exception:  # noqa: BLE001
+            logger.exception("Applying could not be restored on start; worker not started")
+            return
+        for application in now_unknown:
+            result = ApplyResult(SUBMISSION_UNKNOWN, "Bot restarted while sending; check the site")
+            try:
+                await post_apply_result(self, application.id, result)
+            except Exception:  # noqa: BLE001
+                logger.exception("Posting restart result for application=%s failed", application.id)
+        for application in still_queued:
+            self.apply_worker.enqueue(application.id)
+        self._apply_task = self.apply_worker.start()
 
     async def _resolve_ops_channel(self):
         # Ops messages fall back to the old alert channel, then to the log only.

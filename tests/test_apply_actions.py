@@ -367,6 +367,14 @@ class ApplicationButtonTests(ApplyActionsBase):
         asyncio.run(handle_application_button(self.bot, interaction, "retry", 999))
         self.assertEqual(interaction.followup.send.call_args.args[0], "This application is no longer stored.")
 
+    def test_button_with_applying_off_does_not_touch_the_store(self) -> None:
+        self.bot.apply_store = None
+        interaction = self.interaction()
+        asyncio.run(handle_application_button(self.bot, interaction, "dismiss", 1))
+        self.assertEqual(
+            interaction.followup.send.call_args.args[0], "Applying is switched off."
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

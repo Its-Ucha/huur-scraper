@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 UNKNOWN_DETAIL = "May or may not have been sent; check the site"
+NOT_QUEUED_DETAIL = "Not queued"
+NOT_FOUND_DETAIL = "Application not found"
 
 
 def run_application(
@@ -36,9 +38,9 @@ def run_application(
 ) -> ApplyResult:
     application = apply_store.get_application(application_id)
     if application is None:
-        return ApplyResult(FAILED, "Application not found")
+        return ApplyResult(FAILED, NOT_FOUND_DETAIL)
     if application.state != QUEUED:
-        return ApplyResult(application.state, "Not queued")
+        return ApplyResult(application.state, NOT_QUEUED_DETAIL)
 
     source = application.listing_ref.split(":", 1)[0]
     adapter_name = application.adapter

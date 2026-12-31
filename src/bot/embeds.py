@@ -94,6 +94,7 @@ def build_status_embed(
     last_cycle_at: dt.datetime | None,
     source_rows: Sequence[Mapping],
     profile_counts: tuple[int, int] | None = None,
+    apply_line: str | None = None,
 ) -> discord.Embed:
     color = discord.Color.orange() if paused else discord.Color.green()
     embed = discord.Embed(title="Scraper status", color=color)
@@ -109,6 +110,8 @@ def build_status_embed(
     if profile_counts is not None:
         active, total = profile_counts
         embed.add_field(name="Profiles", value=f"{active} active / {total} total")
+    if apply_line is not None:
+        embed.add_field(name="Applying", value=apply_line)
 
     if not source_rows:
         embed.add_field(name="Sources", value="No runs recorded yet.", inline=False)

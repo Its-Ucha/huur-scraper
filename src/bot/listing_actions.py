@@ -101,7 +101,7 @@ async def handle_listing_action(bot, interaction: discord.Interaction, action: s
 
     match = evaluate_listing(listing, profile)
     await interaction.edit_original_response(
-        embed=build_listing_embed(listing, match, mark), view=build_listing_view(listing, mark)
+        embed=build_listing_embed(listing, match, mark), view=bot.listing_view(listing, mark, profile)
     )
     await sync_pin(interaction, mark)
 

@@ -85,7 +85,13 @@ class HandleListingActionTests(unittest.TestCase):
             municipalities=("delft",),
         )
         self.store.upsert_listing(make_listing())
-        self.bot = SimpleNamespace(store=self.store)
+        self.can_apply = False
+        self.bot = SimpleNamespace(
+            store=self.store,
+            listing_view=lambda listing, mark, profile: build_listing_view(
+                listing, mark, can_apply=self.can_apply
+            ),
+        )
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -131,6 +137,15 @@ class HandleListingActionTests(unittest.TestCase):
         self.assertEqual(edit["embed"].color, HARD_MATCH_COLOR)
         self.assertEqual(custom_ids(edit["view"]), ["ls:applied:alpha:1", "ls:not_interested:alpha:1"])
         interaction.message.unpin.assert_awaited_once()
+
+    def test_undo_brings_back_apply_button_when_allowed(self) -> None:
+        self.can_apply = True
+        self.store.set_mark(self.profile.id, "alpha:1", NOT_INTERESTED, "2026-10-06T00:00:00+00:00")
+        edit = self.press(self.interaction(), UNDO)
+        self.assertEqual(
+            custom_ids(edit["view"]),
+            ["ls:apply:alpha:1", "ls:applied:alpha:1", "ls:not_interested:alpha:1"],
+        )
 
     def test_other_user_is_refused(self) -> None:
         for user_id, channel_id in ((99, 100), (42, 101)):

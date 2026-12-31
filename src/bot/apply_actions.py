@@ -179,6 +179,9 @@ async def post_apply_result(bot, application_id: int, result: ApplyResult) -> No
 async def handle_application_button(bot, interaction: discord.Interaction, action: str, application_id: int) -> None:
     await interaction.response.defer()
     apply_store = bot.apply_store
+    if apply_store is None:
+        await interaction.followup.send("Applying is switched off.", ephemeral=True)
+        return
     profile = await asyncio.to_thread(bot.store.get_profile, interaction.user.id)
     application = await asyncio.to_thread(apply_store.get_application, application_id)
     if application is None:

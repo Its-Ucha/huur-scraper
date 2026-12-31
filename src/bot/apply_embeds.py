@@ -78,3 +78,13 @@ def build_applications_embed(rows: list[tuple[Application, str]]) -> discord.Emb
     return discord.Embed(
         title="Your applications", description=truncate(description, DESCRIPTION_LIMIT), color=discord.Color.blurple()
     )
+
+
+def format_adapter_status(rows) -> str:
+    if not rows:
+        return "No apply adapters configured."
+    return "\n".join(
+        f"{source} · {adapter} · {'enabled' if enabled else 'disabled'} in config · "
+        f"{'auto-disabled' if auto_disabled else 'ok'} · streak {streak}"
+        for source, adapter, enabled, auto_disabled, streak in rows
+    )
