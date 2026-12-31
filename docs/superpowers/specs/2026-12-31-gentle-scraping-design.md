@@ -94,7 +94,7 @@ These would make it a failure even if it worked:
 
 - **`skipped` rows** (non-SCRAPE sources) are written only when that source's latest row is not already the same `skipped` row with the same details.
 - **Index:** `CREATE INDEX IF NOT EXISTS idx_source_runs_site_id ON source_runs(source_site, id)`, added inline in `_init_db`.
-- **Pruning:** once a day, delete rows older than 30 days, but never a source's latest row or its latest row that wasn't a failure. This keeps `/status`, `get_last_attempts` and the failure streaks correct. The daily check runs in the existing `clear_loop` and uses a `bot_state` key `source_runs_pruned_at`.
+- **Pruning:** once a day, delete rows older than 30 days, but never a source's latest row or its latest row that wasn't a failure. This keeps `/status`, `get_last_attempts` and the failure streaks correct. The daily check runs at the start of a scrape cycle in the runner (in the worker thread, so the database work stays off the event loop), and uses a `bot_state` key `source_runs_pruned_at`.
 
 ### Vesteda
 
@@ -120,7 +120,7 @@ No change. A probe on 2026-12-31 showed the API returns every object (410) in on
    - "Two 403s in a row" means the two most recent runs of the source are both 403 rows. Anything else in between (a 429, an `error`, an `ok`, or a `304` run recorded as `ok`) breaks the run of 403s. Consecutive 429s are counted the same way for the cool-down doubling.
    - `/source-enable` stores `source_enabled_at:<name>`. Only runs after that time count, so a source that was just enabled needs two fresh 403s before it is disabled again.
 4. **Disable and cool-down apply everywhere:** the scheduled cycle, `/scrape sources:x`, and the CLI `--sources x`. The CLI's `record=False` only affects dispatch.
-5. **The 6-hour full read applies only to paged sources** (IkWilhuren). `source_full_read_at` is written only for those sources.
+5. **The 6-hour full read applies only to paged sources** (IkWilhuren). `source_full_read_at` is written after every full read of any source, because it marks which listings a later short run or `304` should keep current.
 6. **Conditional requests only for single-request sources.** Paged sources use stopping early instead, so a `304` always means the whole source is unchanged. A source reading its only URL with a validator records `not_modified=1`.
 7. **Night interval timing.** The effective interval comes from the current time. Example: the last run is at 05:50, and from 06:00 the normal interval applies again, so the source can run as soon as that has passed. The last attempt counts `ok`, `blocked` and `error` runs, as `get_last_attempts` does today.
 8. **Smaller points.**
