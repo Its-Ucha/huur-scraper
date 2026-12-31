@@ -57,5 +57,25 @@ class ApplyConfigTests(unittest.TestCase):
         self.assertFalse(load_apply_configs(path)["a"].enabled)
 
 
+
+
+class RealSourcesApplyConfigTests(unittest.TestCase):
+    def test_thehaguerealestate_applies_by_email(self) -> None:
+        from src.scrapers.factories import REGISTRY_FILE
+
+        config = load_apply_configs(REGISTRY_FILE)["thehaguerealestate"]
+        self.assertEqual(config.adapter, "email")
+        self.assertTrue(config.enabled)
+        self.assertEqual(config.options["to"], "info@thres.nl")
+        self.assertIn("{address}", config.options["subject"])
+
+    def test_every_apply_block_names_a_known_adapter(self) -> None:
+        from src.apply.factories import APPLY_FACTORIES
+        from src.scrapers.factories import REGISTRY_FILE
+
+        for source, config in load_apply_configs(REGISTRY_FILE).items():
+            self.assertIn(config.adapter, APPLY_FACTORIES, source)
+
+
 if __name__ == "__main__":
     unittest.main()
