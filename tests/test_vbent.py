@@ -99,7 +99,7 @@ class VBentScraperTests(unittest.TestCase):
 
     def test_block_on_later_page_propagates(self) -> None:
         with patch.object(self.scraper, "fetch_json", side_effect=[
-            {"houses": [HOUSE], "pageCount": 2}, SourceBlockedError("blocked"),
+            {"houses": [HOUSE], "pageCount": 2}, SourceBlockedError("blocked", 403),
         ]):
             with self.assertRaises(SourceBlockedError):
                 self.scraper.search()

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.scrapers.base import SourceBlockedError
-from src.scrapers.runner import run_all_sources
+from src.scrapers.runner import run_all_sources, source_block_states
 from src.scrapers.scope import SearchScope
 from src.storage.sqlite_store import SQLiteStore
 from tests.helpers import RecordingNotifier, make_listing, make_settings
@@ -143,16 +143,27 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.notifier.ops, [])
 
     def test_blocked_source_notifies_once_until_recovered(self) -> None:
-        self.factories["beta"] = raising(SourceBlockedError("403"))
-        self.assertEqual(self.result(self.run_once(), "beta").status, "blocked")
-        self.run_once()
-        self.assertEqual(len(self.notifier.ops), 1)
-        self.assertTrue(self.notifier.ops[0].startswith("[SOURCE_BLOCKED] beta"))
+        self.factories["beta"] = raising(SourceBlockedError("limited", 429, retry_after=900))
+        self.assertEqual(self.result(self.run_once(), "beta").status, "blocked")  # 12:10, until 12:25
+        self.assertEqual(self.result(self.run_once(), "beta").status, "skipped")  # 12:20
+        self.assertEqual(self.result(self.run_once(), "beta").status, "blocked")  # 12:30
+        self.assertEqual(
+            self.notifier.ops,
+            ["[SOURCE_BLOCKED] beta - rate limited, cooling down until 12:25 UTC"],
+        )
 
         self.factories["beta"] = returning([])
+        self.clock += dt.timedelta(hours=3)
         self.run_once()
         self.run_once()
         self.assertEqual(self.notifier.ops[1:], ["[SOURCE_RECOVERED] beta"])
+
+    def test_403_notifies_with_forbidden_text(self) -> None:
+        self.factories["beta"] = raising(SourceBlockedError("403", 403))
+        self.run_once()
+        self.assertEqual(self.notifier.ops, ["[SOURCE_BLOCKED] beta - 403 forbidden"])
+        latest = {row["source_site"]: row["details"] for row in self.store.get_latest_source_runs()}
+        self.assertEqual(latest["beta"], "blocked: status=403")
 
     def test_error_source_notifies_after_failing_45_minutes_until_recovered(self) -> None:
         self.factories["beta"] = raising(RuntimeError("boom"))
@@ -188,7 +199,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.notifier.ops, [])
 
     def test_error_after_block_recovers_with_one_message(self) -> None:
-        self.factories["beta"] = raising(SourceBlockedError("429"))
+        self.factories["beta"] = raising(SourceBlockedError("403", 403))
         self.run_once()
         self.factories["beta"] = raising(RuntimeError("boom"))
         self.run_once()
@@ -201,7 +212,7 @@ class RunnerTests(unittest.TestCase):
     def test_error_then_blocked_notifies_block_immediately(self) -> None:
         self.factories["beta"] = raising(RuntimeError("boom"))
         self.run_once()
-        self.factories["beta"] = raising(SourceBlockedError("429"))
+        self.factories["beta"] = raising(SourceBlockedError("403", 403))
         self.run_once()
         self.assertEqual(len(self.notifier.ops), 1)
         self.assertTrue(self.notifier.ops[0].startswith("[SOURCE_BLOCKED] beta"))
@@ -228,7 +239,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(latest["delta"], "ok")
 
     def test_min_interval_counts_failed_attempts_and_manual_runs(self) -> None:
-        self.factories["delta"] = raising(SourceBlockedError("403"))
+        self.factories["delta"] = raising(SourceBlockedError("403", 403))
         self.run_once(selected={"delta"})
         self.assertEqual(self.result(self.run_once(selected={"delta"}), "delta").status, "skipped")
 
@@ -240,6 +251,151 @@ class RunnerTests(unittest.TestCase):
     def test_first_ever_ok_run_does_not_send_recovered(self) -> None:
         self.run_once()
         self.assertEqual(self.notifier.ops, [])
+
+    def count_rows(self, name):
+        with self.store._connect() as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM source_runs WHERE source_site = ?", (name,)
+            ).fetchone()[0]
+
+    def test_two_403s_disable_source_and_post_once(self) -> None:
+        calls = []
+        blocked = raising(SourceBlockedError("403", 403))
+
+        class _Counting(blocked):
+            def search(self, max_retries: int = 0):
+                calls.append(1)
+                return super().search(max_retries)
+
+        self.factories["beta"] = _Counting
+        self.run_once()
+        self.assertEqual(self.notifier.ops, ["[SOURCE_BLOCKED] beta - 403 forbidden"])
+        second = self.result(self.run_once(), "beta")
+        self.assertEqual((second.status, second.details), ("blocked", "blocked: status=403; action=disabled"))
+        self.assertEqual(self.store.get_state("source_disabled:beta"), "1")
+        self.assertEqual(
+            self.notifier.ops,
+            [
+                "[SOURCE_BLOCKED] beta - 403 forbidden",
+                "[SOURCE_DISABLED] beta after two 403s; re-enable with /source-enable",
+            ],
+        )
+        rows = self.count_rows("beta")
+        third = self.result(self.run_once(), "beta")
+        self.assertEqual((third.status, third.details), ("skipped", "disabled (403)"))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.count_rows("beta"), rows)
+        self.assertEqual(len(self.notifier.ops), 2)
+
+    def test_403_without_auto_disable_never_disables(self) -> None:
+        self.registry.write_text(
+            REGISTRY.replace(
+                "name: beta\n    mode: SCRAPE\n    min_interval_seconds: 60\n    max_retries: 0\n    auto_disable_on_block: true",
+                "name: beta\n    mode: SCRAPE\n    min_interval_seconds: 60\n    max_retries: 0\n    auto_disable_on_block: false",
+            ),
+            encoding="utf-8",
+        )
+        self.factories["beta"] = raising(SourceBlockedError("403", 403))
+        for _ in range(4):
+            result = self.result(self.run_once(), "beta")
+            self.assertEqual((result.status, result.details), ("blocked", "blocked: status=403"))
+        self.assertIsNone(self.store.get_state("source_disabled:beta"))
+        self.assertEqual(self.notifier.ops, ["[SOURCE_BLOCKED] beta - 403 forbidden"])
+
+    def test_429_cools_down_with_retry_after_then_resumes(self) -> None:
+        self.factories["beta"] = raising(SourceBlockedError("limited", 429, retry_after=1800))
+        first = self.result(self.run_once(), "beta")  # 12:10, until 12:40
+        until = (self.clock + dt.timedelta(seconds=1800)).isoformat()
+        self.assertEqual((first.status, first.details), ("blocked", f"blocked: status=429; cooldown_until={until}"))
+        self.assertEqual(self.store.get_state("source_cooldown_until:beta"), until)
+        self.assertEqual(
+            self.notifier.ops, ["[SOURCE_BLOCKED] beta - rate limited, cooling down until 12:40 UTC"]
+        )
+        rows = self.count_rows("beta")
+        for _ in range(2):  # 12:20, 12:30
+            skipped = self.result(self.run_once(), "beta")
+            self.assertEqual((skipped.status, skipped.details), ("skipped", "cooling down until 12:40 UTC"))
+        self.assertEqual(self.count_rows("beta"), rows)
+
+        self.factories["beta"] = returning([])
+        self.assertEqual(self.result(self.run_once(), "beta").status, "ok")  # 12:40
+        self.assertEqual(self.notifier.ops[1:], ["[SOURCE_RECOVERED] beta"])
+
+    def test_429_without_header_doubles(self) -> None:
+        self.factories["beta"] = raising(SourceBlockedError("limited", 429))
+        self.run_once()  # 12:10
+        self.assertEqual(
+            self.store.get_state("source_cooldown_until:beta"),
+            (self.clock + dt.timedelta(seconds=3600)).isoformat(),
+        )
+        for _ in range(5):  # 12:20 .. 13:00 still cooling
+            self.assertEqual(self.result(self.run_once(), "beta").status, "skipped")
+        self.assertEqual(self.result(self.run_once(), "beta").status, "blocked")  # 13:10
+        self.assertEqual(
+            self.store.get_state("source_cooldown_until:beta"),
+            (self.clock + dt.timedelta(seconds=7200)).isoformat(),
+        )
+        self.assertEqual(len(self.notifier.ops), 1)
+
+    def test_enabled_at_resets_403_count(self) -> None:
+        self.factories["beta"] = raising(SourceBlockedError("403", 403))
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.store.get_state("source_disabled:beta"), "1")
+        self.store.set_state("source_disabled:beta", "0")
+        self.store.set_state("source_enabled_at:beta", self.clock.isoformat())
+        result = self.result(self.run_once(), "beta")
+        self.assertEqual((result.status, result.details), ("blocked", "blocked: status=403"))
+        self.assertEqual(self.store.get_state("source_disabled:beta"), "0")
+        result = self.result(self.run_once(), "beta")
+        self.assertEqual(result.details, "blocked: status=403; action=disabled")
+
+    def test_night_interval_skips_until_two_hours(self) -> None:
+        self.clock = dt.datetime(2026, 10, 8, 22, 0, tzinfo=dt.timezone.utc)  # 00:00 local
+        self.assertEqual(self.result(self.run_once(), "beta").status, "ok")  # 22:10
+        self.clock += dt.timedelta(minutes=20)
+        waiting = self.result(self.run_once(), "beta")  # 22:40 = 00:40 local, 30 min after
+        self.assertEqual((waiting.status, waiting.details), ("skipped", "next run in 90 min"))
+
+    def test_day_interval_unchanged_after_night_rule(self) -> None:
+        self.assertEqual(self.result(self.run_once(), "beta").status, "ok")
+        self.assertEqual(self.result(self.run_once(), "beta").status, "ok")
+
+    def test_skipped_row_written_only_on_change(self) -> None:
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual(self.count_rows("gamma"), 1)
+
+    def test_daily_prune_runs_once(self) -> None:
+        with patch.object(self.store, "prune_source_runs", wraps=self.store.prune_source_runs) as prune:
+            self.run_once()
+            self.run_once()
+            self.assertEqual(prune.call_count, 1)
+            self.assertEqual(
+                prune.call_args.args[0],
+                (self.clock - dt.timedelta(minutes=10) - dt.timedelta(days=30)).isoformat(),
+            )
+            self.clock += dt.timedelta(hours=25)
+            self.run_once()
+            self.assertEqual(prune.call_count, 2)
+
+    def test_prune_failure_does_not_stop_scraping(self) -> None:
+        with patch.object(self.store, "prune_source_runs", side_effect=RuntimeError("db")):
+            summary = self.run_once()
+        self.assertEqual(self.result(summary, "alpha").status, "ok")
+
+    def test_source_block_states_lists_only_affected(self) -> None:
+        self.store.set_state("source_disabled:alpha", "1")
+        self.store.set_state(
+            "source_cooldown_until:beta", dt.datetime(2026, 10, 8, 14, 5, tzinfo=dt.timezone.utc).isoformat()
+        )
+        self.store.set_state(
+            "source_cooldown_until:delta", dt.datetime(2026, 10, 8, 10, 0, tzinfo=dt.timezone.utc).isoformat()
+        )
+        states = source_block_states(
+            self.store, ["alpha", "beta", "delta", "gamma"], dt.datetime(2026, 10, 8, 12, 0, tzinfo=dt.timezone.utc)
+        )
+        self.assertEqual(states, {"alpha": "disabled (403)", "beta": "cooling down until 14:05 UTC"})
 
 
 if __name__ == "__main__":

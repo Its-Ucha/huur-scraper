@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 
 from src.policy.risk_policy import SourceMode, SourcePolicy
+from src.scrapers.quiet import QUIET_MIN_INTERVAL
 
 
 def load_source_policies(file_path: Path) -> list[SourcePolicy]:
@@ -27,7 +28,8 @@ def load_source_policies(file_path: Path) -> list[SourcePolicy]:
 
 
 def slowest_scrape_interval_seconds(policies: list[SourcePolicy]) -> int:
-    return max(
-        (p.min_interval_seconds for p in policies if p.mode == SourceMode.SCRAPE),
-        default=0,
-    )
+    intervals = [p.min_interval_seconds for p in policies if p.mode == SourceMode.SCRAPE]
+    if not intervals:
+        return 0
+    # Sources slow down to QUIET_MIN_INTERVAL at night, so listings can be that old.
+    return max(max(intervals), QUIET_MIN_INTERVAL)

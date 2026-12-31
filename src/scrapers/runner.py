@@ -9,9 +9,10 @@ from src.config import Settings
 from src.notify.base import Notifier
 from src.policy.risk_policy import is_collection_allowed
 from src.scrapers.base import SourceBlockedError
+from src.scrapers.blocks import DISABLE_AFTER_403, cooldown_seconds, trailing_count
+from src.scrapers.quiet import effective_min_interval
 from src.scrapers.registry import load_source_policies
 from src.scrapers.scope import SearchScope
-from src.scrapers.source_health import SourceHealthState, SourceHealthTracker
 from src.storage.sqlite_store import SQLiteStore
 
 
@@ -25,6 +26,9 @@ ERROR_ALERT_AFTER = dt.timedelta(minutes=45)
 # the scrape duration. Without slack a 20-minute source on a 10-minute cycle
 # would often wait 30 minutes.
 INTERVAL_GRACE = dt.timedelta(seconds=60)
+PRUNE_EVERY = dt.timedelta(hours=24)
+PRUNE_KEEP = dt.timedelta(days=30)
+DISABLED_DETAILS = "disabled (403)"
 
 
 @dataclass
@@ -60,6 +64,50 @@ def _failure_was_announced(streak: list[tuple[str, str, str]]) -> bool:
     return _streak_age(streak, streak[-1][0]) >= ERROR_ALERT_AFTER
 
 
+def _cooldown_until(store: SQLiteStore, name: str, now: dt.datetime) -> dt.datetime | None:
+    value = store.get_state(f"source_cooldown_until:{name}")
+    if not value:
+        return None
+    try:
+        until = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return until if until > now else None
+
+
+def _cooldown_details(until: dt.datetime) -> str:
+    return f"cooling down until {until.astimezone(dt.timezone.utc).strftime('%H:%M')} UTC"
+
+
+def source_block_states(store: SQLiteStore, names: list[str], now: dt.datetime) -> dict[str, str]:
+    """Sources among `names` that are disabled or cooling down, with the text to show for them."""
+    states: dict[str, str] = {}
+    for name in names:
+        if store.get_state(f"source_disabled:{name}") == "1":
+            states[name] = DISABLED_DETAILS
+            continue
+        until = _cooldown_until(store, name, now)
+        if until is not None:
+            states[name] = _cooldown_details(until)
+    return states
+
+
+def _prune_old_runs(store: SQLiteStore, now: dt.datetime) -> None:
+    try:
+        last = store.get_state("source_runs_pruned_at")
+        if last:
+            try:
+                if now - dt.datetime.fromisoformat(last) < PRUNE_EVERY:
+                    return
+            except ValueError:
+                pass  # unreadable marker: prune and rewrite it
+        deleted = store.prune_source_runs((now - PRUNE_KEEP).isoformat())
+        store.set_state("source_runs_pruned_at", now.isoformat())
+        logger.info("Pruned %d old source_runs rows", deleted)
+    except Exception:  # noqa: BLE001
+        logger.exception("Pruning source_runs failed")
+
+
 def _wait_remaining(last_attempt: str | None, min_interval_seconds: int, now: str) -> dt.timedelta | None:
     """How long until a source may run again, or None if it may run now."""
     if last_attempt is None:
@@ -78,14 +126,15 @@ def run_all_sources(
     selected_sources: set[str] | None = None,
     scope: SearchScope | None = None,
 ) -> RunSummary:
-    health_tracker = SourceHealthTracker()
     policies = load_source_policies(registry_file)
     # Ops alerts fire only when a source's status changes, so a source that stays
     # broken does not post on every cycle. Errors are announced once a source has
     # been failing for ERROR_ALERT_AFTER, so short outages stay quiet.
     failure_streaks = store.get_failure_streaks()
     last_attempts = store.get_last_attempts()
+    latest_runs = {row["source_site"]: (row["status"], row["details"]) for row in store.get_latest_source_runs()}
     summary = RunSummary()
+    _prune_old_runs(store, dt.datetime.fromisoformat(_now()))
     logger.info("Loaded %d source policies from %s", len(policies), registry_file)
 
     for policy in policies:
@@ -96,12 +145,15 @@ def run_all_sources(
 
         if not is_collection_allowed(policy):
             logger.info("Skipping source=%s due to policy mode=%s", policy.name, policy.mode.value)
-            store.write_source_run(
-                source_site=policy.name,
-                run_at=_now(),
-                status="skipped",
-                details=f"mode={policy.mode.value}",
-            )
+            # Only on change: the same skipped row every cycle would bury real runs.
+            skipped_details = f"mode={policy.mode.value}"
+            if latest_runs.get(policy.name) != ("skipped", skipped_details):
+                store.write_source_run(
+                    source_site=policy.name,
+                    run_at=_now(),
+                    status="skipped",
+                    details=skipped_details,
+                )
             continue
 
         factory = source_factories.get(policy.name)
@@ -118,9 +170,26 @@ def run_all_sources(
             )
             continue
 
+        now = _now()
+        now_dt = dt.datetime.fromisoformat(now)
+
+        # Disabled and cooling-down checks come before the interval and write no
+        # source_runs row, so the failure streak and /status keep the real last attempt.
+        if store.get_state(f"source_disabled:{policy.name}") == "1":
+            logger.info("Skipping source=%s, disabled after repeated 403s", policy.name)
+            summary.results.append(SourceResult(name=policy.name, status="skipped", details=DISABLED_DETAILS))
+            continue
+        until = _cooldown_until(store, policy.name, now_dt)
+        if until is not None:
+            logger.info("Skipping source=%s, cooling down until %s", policy.name, until.isoformat())
+            summary.results.append(
+                SourceResult(name=policy.name, status="skipped", details=_cooldown_details(until))
+            )
+            continue
+
         # Applies to manual runs too: the interval protects the site, not us.
-        # No source_runs row, so failure streaks and /status keep the real last attempt.
-        remaining = _wait_remaining(last_attempts.get(policy.name), policy.min_interval_seconds, _now())
+        interval = effective_min_interval(policy.min_interval_seconds, now_dt)
+        remaining = _wait_remaining(last_attempts.get(policy.name), interval, now)
         if remaining is not None:
             minutes = -(-int(remaining.total_seconds()) // 60)
             logger.info("Skipping source=%s, min interval not reached (%d min left)", policy.name, minutes)
@@ -135,7 +204,6 @@ def run_all_sources(
         try:
             logger.info("Running source=%s", policy.name)
             listings = scraper.search(max_retries=policy.max_retries)
-            health_tracker.mark_success(policy.name)
             logger.info("Source=%s returned %d listings", policy.name, len(listings))
 
             changed_count = 0
@@ -167,20 +235,38 @@ def run_all_sources(
 
         except SourceBlockedError as error:
             logger.warning("Source blocked source=%s error=%s", policy.name, error)
-            state = health_tracker.mark_block(policy.name)
-            details = f"blocked: {error}"
-            if policy.auto_disable_on_block and state == SourceHealthState.BLOCKED:
-                details = f"{details}; action=disable-suggested"
+            run_at = _now()
+            run_dt = dt.datetime.fromisoformat(run_at)
+            enabled_at = store.get_state(f"source_enabled_at:{policy.name}") or None
+            ops_message: str | None = None
+            if error.status_code == 429:
+                n = trailing_count(streak, 429, enabled_at) + 1
+                until_dt = run_dt + dt.timedelta(seconds=cooldown_seconds(error.retry_after, n))
+                store.set_state(f"source_cooldown_until:{policy.name}", until_dt.isoformat())
+                details = f"blocked: status=429; cooldown_until={until_dt.isoformat()}"
+                ops_message = f"[SOURCE_BLOCKED] {policy.name} - rate limited, {_cooldown_details(until_dt)}"
+                announce = previous != "blocked"
+            else:
+                n = trailing_count(streak, 403, enabled_at) + 1
+                if policy.auto_disable_on_block and n >= DISABLE_AFTER_403:
+                    store.set_state(f"source_disabled:{policy.name}", "1")
+                    details = "blocked: status=403; action=disabled"
+                    ops_message = f"[SOURCE_DISABLED] {policy.name} after two 403s; re-enable with /source-enable"
+                    announce = True
+                else:
+                    details = "blocked: status=403"
+                    ops_message = f"[SOURCE_BLOCKED] {policy.name} - 403 forbidden"
+                    announce = previous != "blocked"
 
             store.write_source_run(
                 source_site=policy.name,
-                run_at=_now(),
+                run_at=run_at,
                 status="blocked",
                 details=details,
             )
             summary.results.append(SourceResult(name=policy.name, status="blocked", details=details))
-            if previous != "blocked":
-                notifier.notify_ops(f"[SOURCE_BLOCKED] {policy.name} - {state.value}")
+            if announce:
+                notifier.notify_ops(ops_message)
 
         except Exception as error:  # noqa: BLE001
             logger.exception("Source failed source=%s", policy.name)

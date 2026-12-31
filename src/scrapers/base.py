@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import random
 import re
@@ -10,6 +11,7 @@ import httpx
 
 from src.config import Settings
 from src.models.listing import Listing
+from src.scrapers.blocks import parse_retry_after
 from src.scrapers.scope import SearchScope
 
 
@@ -19,7 +21,10 @@ logger = logging.getLogger(__name__)
 
 
 class SourceBlockedError(Exception):
-    pass
+    def __init__(self, message: str, status_code: int, retry_after: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
 
 
 class BaseScraper:
@@ -102,18 +107,15 @@ class BaseScraper:
             )
 
             if response.status_code in _BLOCK_STATUSES:
-                if attempt >= max_retries:
-                    raise SourceBlockedError(f"Blocked with status {response.status_code} for {self.source_name}")
-                wait_seconds = base_wait * (attempt + 1)
-                logger.warning(
-                    "Blocked response source=%s method=%s status=%s; backing off for %ss",
-                    self.source_name,
-                    normalized_method,
-                    response.status_code,
-                    wait_seconds,
+                # Never retried: hammering a site that said no only gets us blocked for longer.
+                retry_after = parse_retry_after(
+                    response.headers.get("Retry-After"), dt.datetime.now(dt.timezone.utc)
                 )
-                time.sleep(wait_seconds)
-                continue
+                raise SourceBlockedError(
+                    f"Blocked with status {response.status_code} for {self.source_name}",
+                    response.status_code,
+                    retry_after,
+                )
 
             if response.status_code >= 500 and attempt < max_retries:
                 wait_seconds = base_wait * (attempt + 1)
