@@ -196,19 +196,33 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(fetch.call_count, 3)  # known ids do not stop a full read
         self.assertFalse(self.scraper.partial)
 
-    def test_full_read_cap_sets_partial(self) -> None:
+    def test_full_read_page_cap_is_not_partial(self) -> None:
         self.assertEqual(VastgoedNederlandScraper.full_read_max_pages, 8)
         self.scraper.max_pages = self.scraper.full_read_max_pages = 2
         fetch, _ = self._search([numbered(1, pages=5), numbered(2, pages=5)], full_read=True)
         self.assertEqual(fetch.call_count, 2)
-        self.assertTrue(self.scraper.partial)
+        self.assertFalse(self.scraper.partial)  # still a full read, so the runner stamps it
 
-    def test_full_read_slug_cap_sets_partial(self) -> None:
+    def test_full_read_slug_cap_is_not_partial(self) -> None:
         self.scraper.scope = SearchScope(frozenset({"delft", "den-haag", "rijswijk"}))
         self.scraper.max_full_read_cities = 2
         fetch, _ = self._search([numbered(1, pages=1), numbered(2, pages=1)], full_read=True)
         self.assertEqual(fetch.call_count, 2)
-        self.assertTrue(self.scraper.partial)
+        self.assertFalse(self.scraper.partial)
+
+    def test_later_page_without_grid_ends_city(self) -> None:
+        nogrid = BeautifulSoup("<html><body>oops</body></html>", "html.parser")
+        fetch, result = self._search([numbered(1, pages=5), nogrid, numbered(3)], full_read=True)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(len(result), 2)
+
+    def test_page1_without_grid_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            self._search([BeautifulSoup("<html><body>oops</body></html>", "html.parser")], full_read=True)
+
+    def test_label_omitted_without_label(self) -> None:
+        (plain,) = VastgoedNederlandScraper(Mock(spec=Settings)).parse_page(page(card()))
+        self.assertNotIn("label", plain.raw_features)
 
     def test_page1_404_skips_city(self) -> None:
         self.scraper.scope = SearchScope(frozenset({"delft", "rijswijk"}))
@@ -228,6 +242,7 @@ class SearchTests(unittest.TestCase):
         fetch, result = self._search([numbered(1, pages=5), status_error(404), numbered(9)], full_read=True)
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(len(result), 2)
+        self.assertFalse(self.scraper.partial)
 
     def test_den_haag_reads_s_gravenhage(self) -> None:
         self.scraper.scope = SearchScope(frozenset({"den-haag"}))

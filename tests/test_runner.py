@@ -430,6 +430,28 @@ class RunnerTests(unittest.TestCase):
         self.run_once(selected={"beta"})
         self.assertEqual(self.store.get_state("source_full_read_at:beta"), self.clock.isoformat())
 
+    def test_capped_vastgoed_full_read_is_stamped(self) -> None:
+        from src.scrapers.sites.vastgoed_nederland import VastgoedNederlandScraper
+        from tests.test_vastgoed_nederland import numbered
+
+        reads: list[bool] = []
+
+        class Capped(VastgoedNederlandScraper):
+            source_name = "alpha"
+            max_pages = full_read_max_pages = 2
+
+            def fetch_soup(self, path, *, max_retries, params=None):
+                reads.append(self.full_read)
+                return numbered(len(reads), pages=5)  # more pages than the cap allows
+
+        self.factories["alpha"] = Capped
+        self.run_once(selected={"alpha"})
+        self.assertEqual(reads, [True, True])  # first run is a full read, cut at the page cap
+        self.assertEqual(self.store.get_state("source_full_read_at:alpha"), self.clock.isoformat())
+        reads.clear()
+        self.run_once(selected={"alpha"})
+        self.assertEqual(reads[0], False)  # the stamp makes the next run a normal one
+
     def test_full_read_at_not_written_on_block(self) -> None:
         self.factories["alpha"] = raising(SourceBlockedError("403", 403))
         self.run_once(selected={"alpha"})

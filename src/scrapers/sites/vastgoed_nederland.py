@@ -27,8 +27,9 @@ class VastgoedNederlandScraper(CitySlugMixin, BaseScraper):
 
     The cards are server-rendered, 17 per page. Sorted by `datum_aanmelding` descending
     (newest first, recon 2026-12-31), so a normal run stops a city at the first page with nothing
-    new. The slug is a text search on the place name, like 123Wonen. A full read reads every
-    slug of the scope, without rotation, and each city up to `full_read_max_pages` pages.
+    new. The slug is a search on the place name (recon found a place per slug). A full read reads every
+    slug of the scope (at most `max_full_read_cities`, without rotation) and each city up to
+    `full_read_max_pages` pages; a cut is logged and the read still counts as a full read.
     """
 
     source_name = "vastgoed_nederland"
@@ -49,13 +50,13 @@ class VastgoedNederlandScraper(CitySlugMixin, BaseScraper):
 
     def search(self, max_retries: int = 2) -> list[Listing]:
         unique: dict[str, Listing] = {}
+        # A capped full read is still a full read (the runner stamps it); only normal runs are partial.
         partial = not self.full_read
         if self.full_read:
             every = self.city_slugs(rotate=False)
             slugs = every[: self.max_full_read_cities]
             if len(slugs) < len(every):
                 logger.info("%s: full read cut to %d of %d cities", self.source_name, len(slugs), len(every))
-                partial = True
         else:
             slugs = self.city_slugs()
         missing: list[str] = []
@@ -79,7 +80,13 @@ class VastgoedNederlandScraper(CitySlugMixin, BaseScraper):
                     break
                 if page == 1:
                     total_pages = self.page_count(soup)
-                listings = self.parse_page(soup)
+                try:
+                    listings = self.parse_page(soup)
+                except ValueError:
+                    if page == 1:
+                        raise
+                    logger.warning("%s: %r page %d has no listing grid, reading stops there", self.source_name, slug, page)
+                    break
                 for listing in listings:
                     unique.setdefault(listing.source_listing_id, listing)
                 if page >= total_pages:
@@ -89,7 +96,9 @@ class VastgoedNederlandScraper(CitySlugMixin, BaseScraper):
                 ):
                     break
                 if page == limit:
-                    partial = True  # more pages exist than this run may read
+                    logger.info(
+                        "%s: %r has %d pages, only the first %d were read", self.source_name, slug, total_pages, limit
+                    )
         # Every city 404ing means the URL scheme changed, not that one slug is wrong.
         if missing and len(missing) == len(slugs):
             raise ValueError(f"{self.source_name}: every city page returned 404 ({', '.join(missing)})")
@@ -144,12 +153,14 @@ class VastgoedNederlandScraper(CitySlugMixin, BaseScraper):
                 area_match = _AREA_RE.search(text)
                 area = int(area_match.group(1)) if area_match else None
             elif item.select_one(".icon-bed"):
-                beds = str(self.parse_int(text) if self.parse_int(text) is not None else "")
+                count = self.parse_int(text)
+                beds = "" if count is None else str(count)
 
         label = self._text(card.select_one(".label"))
         unavailable = any(word in label.lower() for word in _UNAVAILABLE_WORDS)
-        raw_features = {"label": label}
+        raw_features: dict[str, str] = {}
         for key, value in (
+            ("label", label),
             ("broker", self._text(card.select_one(".broker"))),
             ("energy_label", self._text(card.select_one(".energielabel"))),
             ("beds", beds),
