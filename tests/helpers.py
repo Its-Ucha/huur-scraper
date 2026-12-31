@@ -34,6 +34,10 @@ def make_settings(**overrides) -> Settings:
         listings_clear_weekday=None,
         listings_clear_hour_utc=4,
         huur_category_name="Huur",
+        apply_enabled=False,
+        apply_secret_key="",
+        apply_user_ids=[],
+        apply_dry_run=False,
     )
     values.update(overrides)
     return Settings(**values)

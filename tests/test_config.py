@@ -115,3 +115,19 @@ class LoggingSetupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApplySettingsTests(unittest.TestCase):
+    def test_apply_defaults_off(self) -> None:
+        s = _load({})
+        self.assertFalse(s.apply_enabled)
+        self.assertEqual(s.apply_secret_key, "")
+        self.assertEqual(s.apply_user_ids, [])
+        self.assertFalse(s.apply_dry_run)
+
+    def test_apply_values_parsed(self) -> None:
+        s = _load({"APPLY_ENABLED": "true", "APPLY_SECRET_KEY": " k ", "APPLY_USER_IDS": "1, 2", "APPLY_DRY_RUN": "yes"})
+        self.assertTrue(s.apply_enabled)
+        self.assertEqual(s.apply_secret_key, "k")
+        self.assertEqual(s.apply_user_ids, [1, 2])
+        self.assertTrue(s.apply_dry_run)

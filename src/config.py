@@ -32,6 +32,10 @@ class Settings:
     listings_clear_weekday: int | None
     listings_clear_hour_utc: int
     huur_category_name: str
+    apply_enabled: bool
+    apply_secret_key: str
+    apply_user_ids: list[int]
+    apply_dry_run: bool
 
 
 def _parse_bool(value: str, default: bool) -> bool:
@@ -146,4 +150,8 @@ def load_settings() -> Settings:
         listings_clear_weekday=_parse_clear_weekday(),
         listings_clear_hour_utc=_parse_clear_hour(),
         huur_category_name=os.getenv("HUUR_CATEGORY_NAME", "").strip() or "Huur",
+        apply_enabled=_parse_bool(os.getenv("APPLY_ENABLED", "false"), False),
+        apply_secret_key=os.getenv("APPLY_SECRET_KEY", "").strip(),
+        apply_user_ids=_parse_id_list("APPLY_USER_IDS"),
+        apply_dry_run=_parse_bool(os.getenv("APPLY_DRY_RUN", "false"), False),
     )
