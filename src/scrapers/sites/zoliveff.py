@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 import re
 
+import httpx
 from bs4 import BeautifulSoup, Tag
 
 from src.filtering.municipalities import get_municipality
@@ -9,6 +11,8 @@ from src.models.listing import Listing
 from src.scrapers.base import BaseScraper
 from src.scrapers.sites.mvgm import MvgmScraper
 
+
+logger = logging.getLogger(__name__)
 
 _PATH_RE = re.compile(r"/huur/(.+?)/?$")
 _AREA_RE = re.compile(r"(\d+)\s*m")
@@ -45,14 +49,29 @@ class ZoLiveFFScraper(BaseScraper):
             slug = re.sub(r"[^a-z0-9]+", "-", municipality.main_place.lower().replace("'", "")).strip("-")
             if slug:
                 slugs.add(slug)
-        return sorted(slugs)[: self.max_cities] or [self.default_slug]
+        ordered = sorted(slugs)
+        if len(ordered) > self.max_cities:
+            logger.info("%s: scope has %d cities, reading only %s", self.source_name, len(ordered), ordered[: self.max_cities])
+        return ordered[: self.max_cities] or [self.default_slug]
 
     def search(self, max_retries: int = 2) -> list[Listing]:
         unique: dict[str, Listing] = {}
-        for slug in self.city_slugs():
-            soup = self.fetch_soup(self.city_path.format(slug=slug), max_retries=max_retries)
+        slugs = self.city_slugs()
+        missing: list[str] = []
+        for slug in slugs:
+            try:
+                soup = self.fetch_soup(self.city_path.format(slug=slug), max_retries=max_retries)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+                logger.warning("%s: city page for slug %r returned 404, skipping it", self.source_name, slug)
+                missing.append(slug)
+                continue
             for listing in self.parse_page(soup):
                 unique.setdefault(listing.source_listing_id, listing)
+        # Every city 404ing means the URL scheme changed, not that one slug is wrong.
+        if missing and len(missing) == len(slugs):
+            raise ValueError(f"{self.source_name}: every city page returned 404 ({', '.join(missing)})")
         return list(unique.values())
 
     def parse_page(self, soup: BeautifulSoup) -> list[Listing]:

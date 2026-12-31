@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import httpx
 from bs4 import BeautifulSoup
 
 from src.config import Settings
@@ -164,6 +165,32 @@ class Wonen123ScraperTests(unittest.TestCase):
             sorted(item.source_listing_id for item in result),
             ["delft/appartement/a-1-19", "delft/appartement/shared-2-19", "den-haag/appartement/b-3-19"],
         )
+
+    @staticmethod
+    def _not_found() -> httpx.HTTPStatusError:
+        request = httpx.Request("GET", "https://www.123wonen.nl/x")
+        return httpx.HTTPStatusError("404", request=request, response=httpx.Response(404, request=request))
+
+    def test_search_skips_a_city_that_404s(self) -> None:
+        scraper = Wonen123Scraper(Mock(spec=Settings), SearchScope(frozenset({"delft", "den-haag"})))
+        good = page(card(path="den-haag/appartement/b-3-19"))
+        with patch.object(scraper, "fetch_soup", side_effect=[self._not_found(), good]):
+            result = scraper.search(max_retries=0)
+        self.assertEqual([item.source_listing_id for item in result], ["den-haag/appartement/b-3-19"])
+
+    def test_search_raises_when_every_city_404s(self) -> None:
+        scraper = Wonen123Scraper(Mock(spec=Settings), SearchScope(frozenset({"delft", "den-haag"})))
+        with patch.object(scraper, "fetch_soup", side_effect=[self._not_found(), self._not_found()]):
+            with self.assertRaises(ValueError):
+                scraper.search(max_retries=0)
+
+    def test_search_does_not_swallow_server_errors(self) -> None:
+        scraper = Wonen123Scraper(Mock(spec=Settings))
+        request = httpx.Request("GET", "https://www.123wonen.nl/x")
+        error = httpx.HTTPStatusError("500", request=request, response=httpx.Response(500, request=request))
+        with patch.object(scraper, "fetch_soup", side_effect=error):
+            with self.assertRaises(httpx.HTTPStatusError):
+                scraper.search(max_retries=0)
 
 
 if __name__ == "__main__":
