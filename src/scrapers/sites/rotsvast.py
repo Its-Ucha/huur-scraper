@@ -35,7 +35,9 @@ class RotsvastScraper(BaseScraper):
     source_name = "rotsvast"
     base_url = "https://www.rotsvast.nl"
     max_pages = 3
-    full_read_max_pages = 12
+    # Deeper pages sit behind a JavaScript cookie guard (503) that the scraper does not
+    # pass, so full reads stay at max_pages too.
+    full_read_max_pages = None
     # Not newest-first, so it never stops early; the flag makes the runner pass full_read
     # and touch the listings on pages a normal run does not reach.
     stops_early = True

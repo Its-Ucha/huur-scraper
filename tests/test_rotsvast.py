@@ -140,12 +140,12 @@ class RotsvastScraperTests(unittest.TestCase):
             [call.args[0] for call in fetch.call_args_list], ["/huren/", "/huren/page/2/", "/huren/page/3/"]
         )
 
-    def test_full_read_reads_full_read_max_pages(self) -> None:
+    def test_full_read_stays_at_max_pages(self) -> None:
         pages = [self.numbered(n) for n in range(1, 20)]
         fetch, result = self._search(pages, full_read=True)
-        self.assertEqual(fetch.call_count, RotsvastScraper.full_read_max_pages)
-        self.assertEqual(RotsvastScraper.full_read_max_pages, 12)
-        self.assertEqual(len(result), 24)
+        self.assertIsNone(RotsvastScraper.full_read_max_pages)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(len(result), 6)
         self.assertFalse(self.scraper.partial)
 
     def test_404_past_the_last_page_ends_the_read(self) -> None:
