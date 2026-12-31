@@ -313,6 +313,20 @@ class ApplicationButtonTests(ApplyActionsBase):
         self.assertEqual(self.apply_store.get_application(app.id).state, QUEUED)
         self.assertIsNone(interaction.edit_original_response.call_args.kwargs["view"])
 
+    def test_retry_refused_when_owner_no_longer_allowed(self) -> None:
+        for state, action in ((FAILED, "retry"), (SUBMISSION_UNKNOWN, "notsent")):
+            with self.subTest(action=action):
+                self.setUp()
+                app = self.make_app(state)
+                self.bot.apply_service = self.service(users=[])
+                interaction = self.press(app, action)
+                self.assertEqual(
+                    interaction.followup.send.call_args.args[0],
+                    "Applying isn't available for this site right now.",
+                )
+                self.assertEqual(self.apply_store.get_application(app.id).state, state)
+                self.assertEqual(self.worker.enqueued, [])
+
     def test_notsent_requeues(self) -> None:
         app = self.make_app(SUBMISSION_UNKNOWN)
         self.press(app, "notsent")

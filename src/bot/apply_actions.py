@@ -195,6 +195,11 @@ async def handle_application_button(bot, interaction: discord.Interaction, actio
         "sent": (SUBMISSION_UNKNOWN,),
         "dismiss": (FAILED, AWAITING_USER, SUBMISSION_UNKNOWN),
     }[action]
+    if action in ("retry", "notsent"):
+        source = application.listing_ref.split(":", 1)[0]
+        if not bot.apply_service.available(source, interaction.user.id):
+            await interaction.followup.send("Applying isn't available for this site right now.", ephemeral=True)
+            return
     try:
         if application.state not in allowed_from:
             raise InvalidTransitionError(f"{application.state} -> {to_state} via {action}")
