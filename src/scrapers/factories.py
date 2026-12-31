@@ -13,6 +13,7 @@ from src.scrapers.sites.vbent import VBentScraper
 from src.scrapers.sites.verra import VerraScraper
 from src.scrapers.sites.vesteda import VestedaScraper
 from src.scrapers.sites.wobeco import WobecoScraper
+from src.scrapers.sites.wonen123 import Wonen123Scraper
 
 
 REGISTRY_FILE = Path("src/config/sources.yaml")
@@ -27,5 +28,6 @@ SOURCE_FACTORIES: dict[str, type[BaseScraper]] = {
     "bpd_woningfonds": BpdWoningfondsScraper,
     "ikwilhuren": IkwilhurenScraper,
     "interhouse": InterhouseScraper,
+    "123wonen": Wonen123Scraper,
     "rotsvast": RotsvastScraper,
 }

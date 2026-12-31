@@ -24,6 +24,11 @@ sources:
     min_interval_seconds: 1200
     max_retries: 2
     auto_disable_on_block: true
+  - name: 123wonen
+    mode: SCRAPE
+    min_interval_seconds: 1200
+    max_retries: 2
+    auto_disable_on_block: true
   - name: rotsvast
     mode: SCRAPE
     min_interval_seconds: 1200
