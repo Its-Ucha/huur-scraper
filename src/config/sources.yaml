@@ -19,8 +19,10 @@ sources:
     min_interval_seconds: 1200
     max_retries: 2
     auto_disable_on_block: true
+  # robots.txt disallows /wp-admin/ (the admin-ajax listing route) - 2026-12-31; HTML has
+  # no cards, sitemap 404. Code kept; off until permission or another route.
   - name: interhouse
-    mode: SCRAPE
+    mode: ALERT_INGEST
     min_interval_seconds: 1200
     max_retries: 2
     auto_disable_on_block: true
