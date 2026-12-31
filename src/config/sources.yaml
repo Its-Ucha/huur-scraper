@@ -29,8 +29,11 @@ sources:
     min_interval_seconds: 1200
     max_retries: 2
     auto_disable_on_block: true
+  # Verra's Apache returns 403 to the scraper's request even from a connection where
+  # the site opens in a browser (2026-12-31). Off until another route exists (alert
+  # intake or permission); do not work around the block.
   - name: verra
-    mode: SCRAPE
+    mode: ALERT_INGEST
     min_interval_seconds: 1200
     max_retries: 2
     auto_disable_on_block: true
