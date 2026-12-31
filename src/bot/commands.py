@@ -19,7 +19,10 @@ from src.bot.embeds import (
 )
 from src.bot.profile_views import CreateProfileView, panel_message
 from src.notify.dispatch import is_current, recent_matches
-from src.scrapers.factories import SOURCE_FACTORIES
+from src.policy.risk_policy import SourceMode
+from src.scrapers.factories import REGISTRY_FILE, SOURCE_FACTORIES
+from src.scrapers.registry import load_source_policies
+from src.scrapers.runner import reenable_source, source_block_states
 
 
 # No `from __future__ import annotations` here: discord.py inspects slash-command
@@ -87,8 +90,20 @@ def register_commands(bot: HuurBot) -> None:
         profiles = await asyncio.to_thread(bot.store.list_profiles)
         active = sum(1 for profile in profiles if not profile.paused)
         next_run = bot.scrape_loop.next_iteration if bot.scrape_loop.is_running() else None
+
+        def load_states() -> dict[str, str]:
+            names = [policy.name for policy in load_source_policies(REGISTRY_FILE)]
+            return source_block_states(bot.store, names, dt.datetime.now(dt.timezone.utc))
+
+        source_states = await asyncio.to_thread(load_states)
         embed = build_status_embed(
-            bot.paused, bot.cycle_running, next_run, bot.last_cycle_at, rows, (active, len(profiles))
+            bot.paused,
+            bot.cycle_running,
+            next_run,
+            bot.last_cycle_at,
+            rows,
+            (active, len(profiles)),
+            source_states=source_states,
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
@@ -161,3 +176,26 @@ def register_commands(bot: HuurBot) -> None:
         bot.set_paused(False)
         logger.info("Resumed by user=%s", interaction.user.id)
         await interaction.response.send_message("Scheduled scraping resumed.", ephemeral=True)
+
+    @tree.command(name="source-enable", description="Re-enable a source that was disabled or cooling down")
+    @app_commands.describe(source="Source name, e.g. wobeco")
+    async def source_enable(interaction: discord.Interaction, source: str) -> None:
+        if not await ensure_control(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        def apply() -> str:
+            known = [
+                policy.name
+                for policy in load_source_policies(REGISTRY_FILE)
+                if policy.mode == SourceMode.SCRAPE
+            ]
+            name = source.strip().lower()
+            if name not in known:
+                return f"Unknown source. Known: {', '.join(known)}"
+            reenable_source(bot.store, name, dt.datetime.now(dt.timezone.utc))
+            logger.info("source-enable source=%s user=%s", name, interaction.user.id)
+            return f"Re-enabled {name}."
+
+        message = await asyncio.to_thread(apply)
+        await interaction.followup.send(message, ephemeral=True)

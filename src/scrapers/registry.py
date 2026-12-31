@@ -21,6 +21,7 @@ def load_source_policies(file_path: Path) -> list[SourcePolicy]:
                 min_interval_seconds=int(source["min_interval_seconds"]),
                 max_retries=int(source["max_retries"]),
                 auto_disable_on_block=bool(source["auto_disable_on_block"]),
+                conditional=bool(source.get("conditional", False)),
             )
         )
 

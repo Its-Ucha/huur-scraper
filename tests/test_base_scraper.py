@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 import httpx
 
 from src.config import Settings
-from src.scrapers.base import BaseScraper, SourceBlockedError
+from src.scrapers.base import BaseScraper, NotModifiedError, SourceBlockedError
 
 
 def _scraper() -> BaseScraper:
@@ -61,6 +61,63 @@ class RequestWithBackoffTimeoutTests(unittest.TestCase):
 		self.assertEqual(request.call_count, 1)
 		self.assertEqual(ctx.exception.status_code, 429)
 		self.assertEqual(ctx.exception.retry_after, 120)
+
+	def test_conditional_headers_sent_and_304_raises(self, _sleep):
+		url = "https://example.test/api"
+		key = str(httpx.URL(url, params={"a": "1"}))
+		scraper = _scraper()
+		scraper.validators = {key: {"etag": '"abc"', "last_modified": "Wed, 01 Jan 2026 00:00:00 GMT"}}
+		not_modified = httpx.Response(304, request=httpx.Request("GET", url))
+		with patch("src.scrapers.base.httpx.request", return_value=not_modified) as request:
+			with self.assertRaises(NotModifiedError):
+				scraper.fetch_json(url, params={"a": "1"})
+
+		headers = request.call_args.kwargs["headers"]
+		self.assertEqual(headers["If-None-Match"], '"abc"')
+		self.assertEqual(headers["If-Modified-Since"], "Wed, 01 Jan 2026 00:00:00 GMT")
+
+	def test_no_validator_headers_when_off_or_not_get(self, _sleep):
+		url = "https://example.test/api"
+		ok = httpx.Response(200, json={}, request=httpx.Request("GET", url))
+		off = _scraper()
+		with patch("src.scrapers.base.httpx.request", return_value=ok) as request:
+			off.request_with_backoff("GET", url)
+		self.assertNotIn("If-None-Match", request.call_args.kwargs["headers"])
+		self.assertIsNone(off.validators)
+
+		on = _scraper()
+		on.validators = {str(httpx.URL(url)): {"etag": '"abc"'}}
+		with patch("src.scrapers.base.httpx.request", return_value=ok) as request:
+			on.request_with_backoff("POST", url, json_payload={"x": 1})
+		self.assertNotIn("If-None-Match", request.call_args.kwargs["headers"])
+
+	def test_validators_saved_after_200(self, _sleep):
+		url = "https://example.test/api"
+		key = str(httpx.URL(url))
+		scraper = _scraper()
+		scraper.validators = {}
+		ok = httpx.Response(
+			200, headers={"ETag": '"v2"', "Last-Modified": "Thu, 02 Jan 2026 00:00:00 GMT"},
+			json={}, request=httpx.Request("GET", url),
+		)
+		with patch("src.scrapers.base.httpx.request", return_value=ok):
+			scraper.request_with_backoff("GET", url)
+		self.assertEqual(
+			scraper.validators, {key: {"etag": '"v2"', "last_modified": "Thu, 02 Jan 2026 00:00:00 GMT"}}
+		)
+
+		# Only present headers are stored; a response with neither leaves the entry alone.
+		bare = httpx.Response(200, json={}, request=httpx.Request("GET", url))
+		with patch("src.scrapers.base.httpx.request", return_value=bare):
+			scraper.request_with_backoff("GET", url)
+		self.assertEqual(scraper.validators[key]["etag"], '"v2"')
+
+		only_etag = httpx.Response(200, headers={"ETag": '"v3"'}, json={}, request=httpx.Request("GET", url))
+		fresh = _scraper()
+		fresh.validators = {}
+		with patch("src.scrapers.base.httpx.request", return_value=only_etag):
+			fresh.request_with_backoff("GET", url)
+		self.assertEqual(fresh.validators, {key: {"etag": '"v3"'}})
 
 
 if __name__ == "__main__":

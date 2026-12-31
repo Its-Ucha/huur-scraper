@@ -94,6 +94,7 @@ def build_status_embed(
     last_cycle_at: dt.datetime | None,
     source_rows: Sequence[Mapping],
     profile_counts: tuple[int, int] | None = None,
+    source_states: Mapping[str, str] | None = None,
 ) -> discord.Embed:
     color = discord.Color.orange() if paused else discord.Color.green()
     embed = discord.Embed(title="Scraper status", color=color)
@@ -121,6 +122,9 @@ def build_status_embed(
         line = f"{icon} **{row['source_site']}** · {row['status']} · {when} UTC"
         if row["status"] in ("blocked", "error") and row["details"]:
             line += f" · {truncate(str(row['details']), 80)}"
+        state = (source_states or {}).get(row["source_site"])
+        if state:
+            line += f" · {state}"
         lines.append(line)
     value, _ = _fit_lines(lines, FIELD_LIMIT)
     embed.add_field(name="Sources", value=value, inline=False)

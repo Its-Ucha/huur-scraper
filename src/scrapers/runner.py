@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 from src.config import Settings
 from src.notify.base import Notifier
 from src.policy.risk_policy import is_collection_allowed
-from src.scrapers.base import SourceBlockedError
+from src.scrapers.base import NotModifiedError, SourceBlockedError
 from src.scrapers.blocks import DISABLE_AFTER_403, cooldown_seconds, trailing_count
 from src.scrapers.quiet import effective_min_interval
 from src.scrapers.registry import load_source_policies
@@ -73,6 +74,8 @@ def _cooldown_until(store: SQLiteStore, name: str, now: dt.datetime) -> dt.datet
         until = dt.datetime.fromisoformat(value)
     except ValueError:
         return None
+    if until.tzinfo is None:
+        return None  # a naive value cannot be compared with now; treat it as no cool-down
     return until if until > now else None
 
 
@@ -114,8 +117,23 @@ def _full_read_due(full_read_at: str | None, now: dt.datetime) -> bool:
         return True
     try:
         return now - dt.datetime.fromisoformat(full_read_at) > FULL_READ_EVERY
-    except ValueError:
+    except (ValueError, TypeError):  # unparsable, or naive and so not comparable with now
         return True
+
+
+def _read_validators(store: SQLiteStore, name: str) -> dict[str, dict[str, str]]:
+    try:
+        value = json.loads(store.get_state(f"source_validators:{name}") or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def reenable_source(store: SQLiteStore, name: str, now: dt.datetime) -> None:
+    """Clear a source's disabled flag and cool-down; blocks before `now` no longer count."""
+    store.set_state(f"source_disabled:{name}", "0")
+    store.set_state(f"source_cooldown_until:{name}", "")
+    store.set_state(f"source_enabled_at:{name}", now.isoformat())
 
 
 def _wait_remaining(last_attempt: str | None, min_interval_seconds: int, now: str) -> dt.timedelta | None:
@@ -217,9 +235,15 @@ def run_all_sources(
             if getattr(scraper, "stops_early", False):
                 scraper.known_ids = frozenset(store.known_listing_ids(policy.name))
                 scraper.full_read = _full_read_due(full_read_at, now_dt)
+            # The 6-hourly full read of a paged source must see every page, so it sends no validators.
+            conditional = policy.conditional and not (getattr(scraper, "stops_early", False) and scraper.full_read)
+            if conditional:
+                scraper.validators = _read_validators(store, policy.name)
             started = _now()
             listings = scraper.search(max_retries=policy.max_retries)
             logger.info("Source=%s returned %d listings", policy.name, len(listings))
+            if conditional:
+                store.set_state(f"source_validators:{policy.name}", json.dumps(scraper.validators))
 
             changed_count = 0
             for listing in listings:
@@ -254,11 +278,30 @@ def run_all_sources(
             if _failure_was_announced(streak):
                 notifier.notify_ops(f"[SOURCE_RECOVERED] {policy.name}")
 
+        except NotModifiedError:
+            logger.info("Source=%s not modified", policy.name)
+            if full_read_at:
+                # Nothing changed, so the listings of the last full read are still online.
+                store.touch_listings(policy.name, since=full_read_at, now=_now())
+            details = "listings=0,changed=0,not_modified=1"
+            store.write_source_run(
+                source_site=policy.name,
+                run_at=_now(),
+                status="ok",
+                details=details,
+            )
+            summary.results.append(SourceResult(name=policy.name, status="ok", details=details))
+            if _failure_was_announced(streak):
+                notifier.notify_ops(f"[SOURCE_RECOVERED] {policy.name}")
+
         except SourceBlockedError as error:
             logger.warning("Source blocked source=%s error=%s", policy.name, error)
             run_at = _now()
             run_dt = dt.datetime.fromisoformat(run_at)
             enabled_at = store.get_state(f"source_enabled_at:{policy.name}") or None
+            # A block right after /source-enable is a new event even if the old streak was blocked.
+            if previous == "blocked" and enabled_at and streak[-1][0] <= enabled_at:
+                previous = None
             ops_message: str | None = None
             if error.status_code == 429:
                 n = trailing_count(streak, 429, enabled_at) + 1

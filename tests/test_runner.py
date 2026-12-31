@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.scrapers.base import SourceBlockedError
-from src.scrapers.runner import run_all_sources, source_block_states
+from src.scrapers.base import NotModifiedError, SourceBlockedError
+from src.scrapers.runner import reenable_source, run_all_sources, source_block_states
 from src.scrapers.scope import SearchScope
 from src.storage.sqlite_store import SQLiteStore
 from tests.helpers import RecordingNotifier, make_listing, make_settings
@@ -464,6 +465,136 @@ class RunnerTests(unittest.TestCase):
     def test_unparsable_full_read_at_means_full_read(self) -> None:
         seen: dict = {}
         self.store.set_state("source_full_read_at:alpha", "garbage")
+        self.factories["alpha"] = self.early_stopper(seen, [["a"]])
+        self.run_once(selected={"alpha"})
+        self.assertTrue(seen["full_read"])
+
+    def make_conditional(self, name: str) -> None:
+        marker = f"name: {name}\n    mode: SCRAPE\n"
+        self.assertIn(marker, REGISTRY)
+        self.registry.write_text(REGISTRY.replace(marker, marker + "    conditional: true\n"), encoding="utf-8")
+
+    def validating(self, calls: list, error: Exception | None = None):
+        class _Scraper:
+            validators = None
+
+            def __init__(self, settings, scope=None) -> None:
+                pass
+
+            def search(self, max_retries: int = 0):
+                calls.append(None if self.validators is None else dict(self.validators))
+                if error is not None:
+                    raise error
+                self.validators["u"] = {"etag": '"new"'}
+                return [make_listing(source_site="alpha", source_listing_id="c1")]
+
+        return _Scraper
+
+    def test_conditional_source_gets_and_saves_validators(self) -> None:
+        self.make_conditional("alpha")
+        calls: list = []
+        self.factories["alpha"] = self.validating(calls)
+        self.store.set_state("source_validators:alpha", '{"u": {"etag": "\\"old\\""}}')
+        self.run_once(selected={"alpha"})
+        self.assertEqual(calls, [{"u": {"etag": '"old"'}}])
+        self.assertEqual(json.loads(self.store.get_state("source_validators:alpha")), {"u": {"etag": '"new"'}})
+
+    def test_non_conditional_source_has_no_validators(self) -> None:
+        calls: list = []
+        self.factories["alpha"] = self.validating(calls)
+        self.run_once(selected={"alpha"})
+        self.assertEqual(calls, [None])
+        self.assertIsNone(self.store.get_state("source_validators:alpha"))
+
+    def test_garbage_validators_state_starts_empty(self) -> None:
+        self.make_conditional("alpha")
+        for garbage in ("not json", "[1, 2]", '"x"'):
+            calls: list = []
+            self.factories["alpha"] = self.validating(calls)
+            self.store.set_state("source_validators:alpha", garbage)
+            result = self.result(self.run_once(selected={"alpha"}), "alpha")
+            self.assertEqual(result.status, "ok")
+            self.assertEqual(calls, [{}])
+
+    def test_not_modified_run_records_ok_and_touches(self) -> None:
+        self.make_conditional("alpha")
+        self.factories["alpha"] = self.validating([])
+        self.run_once(selected={"alpha"})
+        full_read_at = self.store.get_state("source_full_read_at:alpha")
+        self.factories["alpha"] = self.validating([], NotModifiedError())
+        with patch.object(self.store, "touch_listings", wraps=self.store.touch_listings) as touch:
+            result = self.result(self.run_once(selected={"alpha"}), "alpha")
+        self.assertEqual(
+            (result.status, result.listings, result.changed, result.details),
+            ("ok", 0, 0, "listings=0,changed=0,not_modified=1"),
+        )
+        touch.assert_called_once_with("alpha", since=full_read_at, now=self.clock.isoformat())
+        self.assertEqual(self.store.get_state("source_full_read_at:alpha"), full_read_at)
+        latest = {row["source_site"]: row for row in self.store.get_latest_source_runs()}
+        self.assertEqual(latest["alpha"]["details"], "listings=0,changed=0,not_modified=1")
+
+    def test_not_modified_without_full_read_skips_touch(self) -> None:
+        self.make_conditional("alpha")
+        self.factories["alpha"] = self.validating([], NotModifiedError())
+        with patch.object(self.store, "touch_listings") as touch:
+            result = self.result(self.run_once(selected={"alpha"}), "alpha")
+        self.assertEqual(result.details, "listings=0,changed=0,not_modified=1")
+        touch.assert_not_called()
+        self.assertIsNone(self.store.get_state("source_full_read_at:alpha"))
+
+    def test_not_modified_sends_recovered_after_announced_failure(self) -> None:
+        self.make_conditional("alpha")
+        self.factories["alpha"] = raising(SourceBlockedError("403", 403))
+        self.run_once(selected={"alpha"})
+        self.factories["alpha"] = self.validating([], NotModifiedError())
+        self.run_once(selected={"alpha"})
+        self.assertEqual(
+            self.notifier.ops, ["[SOURCE_BLOCKED] alpha - 403 forbidden", "[SOURCE_RECOVERED] alpha"]
+        )
+
+    def test_first_block_after_enable_announces_429(self) -> None:
+        self.factories["beta"] = raising(SourceBlockedError("limited", 429, retry_after=900))
+        self.run_once()  # 12:10 blocked, cools down to 12:25
+        self.assertEqual(len(self.notifier.ops), 1)
+        self.store.set_state("source_cooldown_until:beta", "")
+        self.store.set_state("source_enabled_at:beta", (self.clock + dt.timedelta(minutes=1)).isoformat())
+        self.clock += dt.timedelta(minutes=5)
+        self.run_once()
+        self.assertEqual(len(self.notifier.ops), 2)
+        self.assertTrue(self.notifier.ops[1].startswith("[SOURCE_BLOCKED] beta - rate limited"))
+
+    def test_first_block_after_enable_announces_403(self) -> None:
+        self.factories["beta"] = raising(SourceBlockedError("403", 403))
+        self.run_once()
+        self.run_once()  # disabled
+        self.store.set_state("source_disabled:beta", "0")
+        self.store.set_state("source_enabled_at:beta", (self.clock + dt.timedelta(minutes=1)).isoformat())
+        self.clock += dt.timedelta(minutes=5)
+        self.run_once()
+        self.assertEqual(self.notifier.ops[-1], "[SOURCE_BLOCKED] beta - 403 forbidden")
+        self.assertEqual(len(self.notifier.ops), 3)
+
+    def test_reenable_source_clears_block_state(self) -> None:
+        self.store.set_state("source_disabled:beta", "1")
+        self.store.set_state("source_cooldown_until:beta", "2099-01-01T00:00:00+00:00")
+        now = dt.datetime(2026, 10, 8, 12, 0, tzinfo=dt.timezone.utc)
+        reenable_source(self.store, "beta", now)
+        self.assertEqual(self.store.get_state("source_disabled:beta"), "0")
+        self.assertEqual(self.store.get_state("source_cooldown_until:beta"), "")
+        self.assertEqual(self.store.get_state("source_enabled_at:beta"), now.isoformat())
+        self.assertEqual(source_block_states(self.store, ["beta"], now), {})
+
+    def test_naive_cooldown_value_means_no_cooldown(self) -> None:
+        self.store.set_state("source_cooldown_until:beta", "2026-10-08T23:00:00")
+        self.assertEqual(self.result(self.run_once(), "beta").status, "ok")
+        states = source_block_states(
+            self.store, ["beta"], dt.datetime(2026, 10, 8, 12, 0, tzinfo=dt.timezone.utc)
+        )
+        self.assertEqual(states, {})
+
+    def test_naive_full_read_value_means_full_read(self) -> None:
+        seen: dict = {}
+        self.store.set_state("source_full_read_at:alpha", "2026-10-08T12:05:00")
         self.factories["alpha"] = self.early_stopper(seen, [["a"]])
         self.run_once(selected={"alpha"})
         self.assertTrue(seen["full_read"])

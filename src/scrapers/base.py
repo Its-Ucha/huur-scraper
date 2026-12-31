@@ -27,8 +27,15 @@ class SourceBlockedError(Exception):
         self.retry_after = retry_after
 
 
+class NotModifiedError(Exception):
+    """The site answered 304 to a conditional request: nothing changed since the last read."""
+
+
 class BaseScraper:
     source_name: str = "base"
+    # url -> {"etag": ..., "last_modified": ...}. None turns conditional requests off;
+    # the runner sets a dict for sources with `conditional: true`.
+    validators: dict[str, dict[str, str]] | None = None
     # Paged scrapers that may stop once a page has nothing new set this. The runner
     # then fills known_ids/full_read before search(); the scraper sets partial.
     stops_early: bool = False
@@ -67,6 +74,14 @@ class BaseScraper:
         timeout = self.settings.request_timeout_seconds
         base_wait = 2
         normalized_method = method.upper()
+        validator_key: str | None = None
+        if self.validators is not None and normalized_method == "GET" and json_payload is None:
+            validator_key = str(httpx.URL(url, params=params))
+            known = self.validators.get(validator_key, {})
+            if known.get("etag"):
+                request_headers["If-None-Match"] = known["etag"]
+            if known.get("last_modified"):
+                request_headers["If-Modified-Since"] = known["last_modified"]
 
         for attempt in range(max_retries + 1):
             self.jitter_sleep(0.8, 1.8)
@@ -123,6 +138,9 @@ class BaseScraper:
                     retry_after,
                 )
 
+            if validator_key is not None and response.status_code == 304:
+                raise NotModifiedError(f"Not modified: {self.source_name}")
+
             if response.status_code >= 500 and attempt < max_retries:
                 wait_seconds = base_wait * (attempt + 1)
                 logger.warning(
@@ -134,6 +152,15 @@ class BaseScraper:
                 )
                 time.sleep(wait_seconds)
                 continue
+
+            if validator_key is not None and 200 <= response.status_code < 300:
+                stored = {
+                    field: response.headers[header]
+                    for field, header in (("etag", "ETag"), ("last_modified", "Last-Modified"))
+                    if response.headers.get(header)
+                }
+                if stored:
+                    self.validators[validator_key] = stored
 
             return response
 

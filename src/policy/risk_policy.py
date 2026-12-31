@@ -17,6 +17,8 @@ class SourcePolicy:
     min_interval_seconds: int
     max_retries: int
     auto_disable_on_block: bool
+    # Send If-None-Match / If-Modified-Since; only for sources that make one GET per run.
+    conditional: bool = False
 
 
 def is_collection_allowed(policy: SourcePolicy) -> bool:

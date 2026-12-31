@@ -172,6 +172,21 @@ class StatusEmbedTests(unittest.TestCase):
         self.assertNotIn("listings=3", fields["Sources"])
 
 
+    def test_status_embed_shows_source_state(self) -> None:
+        rows = [
+            {"source_site": "wobeco", "run_at": "2026-10-05T11:50:00+00:00", "status": "blocked", "details": "blocked: status=403"},
+            {"source_site": "verra", "run_at": "2026-10-05T11:50:00+00:00", "status": "ok", "details": "listings=3"},
+        ]
+        embed = build_status_embed(
+            False, False, None, None, rows, (1, 1), source_states={"wobeco": "disabled (403)"}
+        )
+        value = embed.fields[-1].value
+        self.assertIn("wobeco** · blocked", value)
+        self.assertIn("disabled (403)", value)
+        verra_line = next(line for line in value.splitlines() if "verra" in line)
+        self.assertNotIn("disabled", verra_line)
+
+
 class ProfileNumberValidationTests(unittest.TestCase):
     def test_valid_with_spaces_and_euro_sign(self) -> None:
         values, errors = validate_profile_numbers(" €1100 ", "45", "2")
