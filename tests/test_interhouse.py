@@ -40,8 +40,9 @@ CARD = """
 """
 
 
-def page(*cards: str) -> BeautifulSoup:
-    html = f'<ul class="display-grid">{"".join(cards)}</ul><input id="totalResults" type="hidden" value="{len(cards)}">'
+def page(*cards: str, total: int | None = None) -> BeautifulSoup:
+    total = len(cards) if total is None else total
+    html = f'<ul class="display-grid">{"".join(cards)}</ul><input id="totalResults" type="hidden" value="{total}">'
     return BeautifulSoup(html, "html.parser")
 
 
@@ -52,8 +53,10 @@ def card(
     street: str = "Koornmarkt",
     status: str = "Beschikbaar",
     price: str = "\u20ac 1.250 p/mnd",
+    city: str = "Delft",
 ) -> str:
-    return CARD.format(path=path, kind=kind, street=street, status=status, price=price)
+    html = CARD.format(path=path, kind=kind, street=street, status=status, price=price)
+    return html.replace(">Delft</p>", f">{city}</p>")
 
 
 class InterhouseScraperTests(unittest.TestCase):
@@ -138,9 +141,9 @@ class InterhouseScraperTests(unittest.TestCase):
         return fetch, result
 
     @staticmethod
-    def _numbered_pages(count: int = 5) -> list[BeautifulSoup]:
+    def _numbered_pages(count: int = 5, total: int = 100) -> list[BeautifulSoup]:
         return [
-            page(*[card(path=f"huur/delft/appartement/s{n}{i}", street=f"S{n}{i}") for i in range(2)])
+            page(*[card(path=f"huur/delft/appartement/s{n}{i}", street=f"S{n}{i}") for i in range(2)], total=total)
             for n in range(1, count + 1)
         ]
 
@@ -158,13 +161,41 @@ class InterhouseScraperTests(unittest.TestCase):
         self.assertFalse(self.scraper.partial)
         self.assertEqual(len(result), 6)
 
-    def test_full_read_fetches_max_pages(self) -> None:
+    def test_full_read_reads_every_page_of_the_total(self) -> None:
         known = frozenset({"delft/appartement/s10", "delft/appartement/s11"})
-        fetch, result = self._paged(self._numbered_pages(), known, full_read=True)
-        self.assertEqual(fetch.call_count, 3)
-        self.assertEqual([call.args[0] for call in fetch.call_args_list], [1, 2, 3])
+        # 198 results at 18 per page is 11 pages, under the 12-page cap.
+        fetch, result = self._paged(self._numbered_pages(20, total=198), known, full_read=True)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], list(range(1, 12)))
         self.assertFalse(self.scraper.partial)
-        self.assertEqual(len(result), 6)
+        self.assertEqual(len(result), 22)
+
+    def test_full_read_is_capped_and_logged(self) -> None:
+        with self.assertLogs("src.scrapers.sites.interhouse", level="INFO") as logs:
+            fetch, _result = self._paged(self._numbered_pages(20, total=900), frozenset(), full_read=True)
+        self.assertEqual(fetch.call_count, InterhouseScraper.full_read_max_pages)
+        self.assertEqual(InterhouseScraper.full_read_max_pages, 12)
+        self.assertTrue(any("capped" in line for line in logs.output))
+
+    def test_short_list_stops_at_its_last_page(self) -> None:
+        fetch, result = self._paged(self._numbered_pages(5, total=20), frozenset(), full_read=False)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(len(result), 4)
+
+    def test_city_district_goes_to_raw_features(self) -> None:
+        listing = self.scraper.parse_page(page(card(city="Amsterdam - Zuid")))[0]
+        self.assertEqual(listing.city, "Amsterdam")
+        self.assertEqual(listing.raw_features["district"], "Zuid")
+        plain = self.scraper.parse_page(page(card()))[0]
+        self.assertEqual(plain.city, "Delft")
+        self.assertNotIn("district", plain.raw_features)
+
+    def test_skips_bog(self) -> None:
+        self.assertEqual(self.scraper.parse_page(page(card(path="huur/delft/bog/x", kind="BOG"))), [])
+
+    def test_does_not_import_the_mvgm_scraper(self) -> None:
+        import src.scrapers.sites.interhouse as module
+
+        self.assertFalse(hasattr(module, "MvgmScraper"))
 
     def test_posts_the_pages_own_ajax_request(self) -> None:
         response = Mock(text="<ul></ul><input id='totalResults' value='0'>")
