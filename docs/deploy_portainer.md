@@ -126,13 +126,25 @@ details and Gmail password can't be read any more. Enter them again with `/appli
 The Gmail account needs 2-Step Verification, then an app password (Google Account →
 Security → App passwords). Enter that app password in `/accounts`, not your normal password.
 
+The Apply button only appears on alerts posted after applying is on, only for The Hague Real
+Estate listings, and only in the channels of users in `APPLY_USER_IDS`. Older alerts never get
+it, and each listing is alerted once, so after enabling you may have to wait for a new The
+Hague Real Estate listing before you can press Apply.
+
 Recommended rollout:
 
 1. Set `APPLY_ENABLED=true`, `APPLY_DRY_RUN=true`, `APPLY_USER_IDS` and `APPLY_SECRET_KEY`,
    then redeploy.
-2. Fill in `/applicant`, link Gmail in `/accounts`, and press Apply on an alert. You get a
-   "Dry run: nothing was sent" reply with a preview.
+2. Fill in `/applicant`, link Gmail in `/accounts`, and press Apply on a new The Hague Real
+   Estate alert. You get a "Dry run: nothing was sent" reply with a preview.
 3. When the preview reads right, set `APPLY_DRY_RUN=false` and redeploy.
+4. Send the first real application while watching: press Apply on a listing you actually want.
+   Check that the reply says "Applied", that the alert is restyled with "Applied by bot" and
+   pinned, and that the email is in your Gmail **Sent** folder.
+
+If the bot can't restore the apply queue at startup, ops gets `[APPLY_ERROR] startup reconcile
+failed; applying is off until restart`, the Apply buttons disappear and `/status` shows why.
+Redeploy or restart the container to try again.
 
 Other commands: `/applications` shows your latest applications; `/apply-adapters` (control)
 shows each source's apply state and re-enables one that switched itself off after 3 failures
