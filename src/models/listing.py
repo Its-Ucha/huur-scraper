@@ -22,6 +22,8 @@ class Listing:
     last_seen_at: str | None = None
     last_changed_at: str | None = None
     listing_status: str = "available"
+    # Transient: the rent before the latest change, filled in by dispatch. Never stored.
+    previous_rent: int | None = None
 
     def dedupe_key(self) -> str:
         price = self.rent_price if self.rent_price is not None else "na"

@@ -199,6 +199,21 @@ class SQLiteStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS listing_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    listing_ref TEXT NOT NULL,
+                    observed_at TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    old_value TEXT,
+                    new_value TEXT
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_listing_events_ref ON listing_events (listing_ref)"
+            )
 
     def upsert_listing(self, listing: Listing) -> UpsertResult:
         listing.stamp_seen()
@@ -211,6 +226,22 @@ class SQLiteStore:
             raw_features = json.dumps(listing.raw_features, ensure_ascii=False)
 
             if current is None:
+                # A price or area change gets a new dedupe_key, so it arrives as an insert.
+                previous = connection.execute(
+                    """
+                    SELECT rent_price, living_area_m2 FROM listings
+                    WHERE source_site = ? AND source_listing_id = ?
+                    ORDER BY last_seen_at DESC, rowid DESC LIMIT 1
+                    """,
+                    (listing.source_site, listing.source_listing_id),
+                ).fetchone()
+                if previous is not None:
+                    for kind, old, new in (
+                        ("rent", previous["rent_price"], listing.rent_price),
+                        ("area", previous["living_area_m2"], listing.living_area_m2),
+                    ):
+                        if old != new:
+                            self._write_event(connection, listing, kind, old, new)
                 connection.execute(
                     """
                     INSERT INTO listings (
@@ -241,6 +272,14 @@ class SQLiteStore:
                 )
                 return UpsertResult(inserted=True, changed=True)
 
+            if current["is_available"] != (1 if listing.is_available else 0):
+                self._write_event(
+                    connection,
+                    listing,
+                    "available" if listing.is_available else "unavailable",
+                    None,
+                    None,
+                )
             changed = (
                 current["title"] != listing.title
                 or current["rent_price"] != listing.rent_price
@@ -275,6 +314,45 @@ class SQLiteStore:
                 ),
             )
             return UpsertResult(inserted=False, changed=changed)
+
+    @staticmethod
+    def _write_event(
+        connection: sqlite3.Connection, listing: Listing, kind: str, old: object, new: object
+    ) -> None:
+        connection.execute(
+            "INSERT INTO listing_events (listing_ref, observed_at, kind, old_value, new_value) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                listing.ref(),
+                listing.last_seen_at,
+                kind,
+                None if old is None else str(old),
+                None if new is None else str(new),
+            ),
+        )
+
+    def get_listing_events(self, listing_ref: str) -> list[sqlite3.Row]:
+        with self._connect() as connection:
+            return connection.execute(
+                "SELECT * FROM listing_events WHERE listing_ref = ? ORDER BY id", (listing_ref,)
+            ).fetchall()
+
+    def previous_rents(self, refs: Iterable[str]) -> dict[str, int]:
+        """Per ref, the rent before its latest rent change (only when that was a number)."""
+        result: dict[str, int] = {}
+        with self._connect() as connection:
+            for ref in set(refs):
+                row = connection.execute(
+                    "SELECT old_value FROM listing_events WHERE listing_ref = ? AND kind = 'rent' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (ref,),
+                ).fetchone()
+                if row is not None and row["old_value"] is not None:
+                    try:
+                        result[ref] = int(row["old_value"])
+                    except ValueError:
+                        pass
+        return result
 
     def write_source_run(self, source_site: str, run_at: str, status: str, details: str) -> None:
         logger.info(

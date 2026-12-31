@@ -114,6 +114,8 @@ def build_listing_embed(
         "Furnishing": features.get("furniture", "").strip(),
     }
 
+    if listing.previous_rent is not None and listing.previous_rent != listing.rent_price:
+        price = f"{price} (was €{listing.previous_rent})"
     embed.add_field(name="Price", value=price)
     embed.add_field(name="Area", value=area)
     for name in ("Rooms", "Bedrooms"):

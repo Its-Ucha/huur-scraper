@@ -35,12 +35,13 @@ class LogNotifier:
     ) -> None:
         match_type = "HARD_MATCH" if match.is_hard_match else "CLOSE_MATCH"
         logger.info(
-            "[%s] owner=%s | %s | %s | price=%s area=%s city=%s | %s",
+            "[%s] owner=%s | %s | %s | price=%s%s area=%s city=%s | %s",
             match_type,
             profile.owner_user_id,
             listing.source_site,
             listing.title,
             listing.rent_price,
+            f" (was {listing.previous_rent})" if listing.previous_rent is not None else "",
             listing.living_area_m2,
             listing.city,
             listing.source_url,

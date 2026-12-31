@@ -64,6 +64,9 @@ def dispatch(
     if not active:
         return summary
     candidates = store.get_dispatch_candidates(seen_since=(now - stale_after).isoformat())
+    previous_rents = store.previous_rents(listing.ref() for _, listing in candidates)
+    for _, listing in candidates:
+        listing.previous_rent = previous_rents.get(listing.ref())
 
     for profile in active:
         already_sent = store.get_alerted_keys(profile.id) if record else set()
