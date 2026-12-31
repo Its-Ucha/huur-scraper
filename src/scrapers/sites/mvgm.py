@@ -3,8 +3,6 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from bs4 import BeautifulSoup, Tag
-
 from src.scrapers.base import BaseScraper
 
 
@@ -30,40 +28,10 @@ _OBJECT_ID_RE = re.compile(r"/object/(?:.*-)?([0-9a-f]{32})/?$")
 
 
 class MvgmScraper(BaseScraper):
-    base_url = ""
-
-    def fetch_soup(self, path: str, *, max_retries: int, params: dict | None = None) -> BeautifulSoup:
-        response = self.request_with_backoff(
-            "GET",
-            f"{self.base_url}{path}",
-            max_retries=max_retries,
-            headers={"Accept": "text/html"},
-            params=params,
-        )
-        response.raise_for_status()
-        return BeautifulSoup(response.text, "html.parser")
-
-    def absolute_url(self, href: str) -> str:
-        if href.startswith("//"):
-            return f"https:{href}"
-        if href.startswith("/"):
-            return f"{self.base_url}{href}"
-        return href
-
-    @staticmethod
-    def _text(node: Tag | None) -> str:
-        return node.get_text(" ", strip=True) if node else ""
-
     @staticmethod
     def object_id(href: str) -> str | None:
         match = _OBJECT_ID_RE.search(href)
         return match.group(1) if match else None
-
-    @staticmethod
-    def parse_price(text: str | None) -> int | None:
-        # "987,-", "€ 1.300,- /mnd": dots are thousands separators, cents come after the comma.
-        match = re.search(r"\d[\d.]*", text or "")
-        return int(match.group(0).replace(".", "")) if match else None
 
     @staticmethod
     def parse_available_from(text: str | None) -> str | None:

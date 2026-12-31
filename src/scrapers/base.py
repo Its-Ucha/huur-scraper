@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 import httpx
+from bs4 import BeautifulSoup, Tag
 
 from src.config import Settings
 from src.models.listing import Listing
@@ -33,6 +34,8 @@ class NotModifiedError(Exception):
 
 class BaseScraper:
     source_name: str = "base"
+    # Prefix for relative paths in fetch_soup/absolute_url; HTML scrapers set it.
+    base_url: str = ""
     # url -> {"etag": ..., "last_modified": ...}. None turns conditional requests off;
     # the runner sets a dict for sources with `conditional: true`.
     validators: dict[str, dict[str, str]] | None = None
@@ -191,6 +194,37 @@ class BaseScraper:
         )
         response.raise_for_status()
         return response.json()
+
+    def fetch_soup(
+        self, path_or_url: str, *, max_retries: int, params: dict | None = None
+    ) -> BeautifulSoup:
+        url = path_or_url if path_or_url.startswith("http") else f"{self.base_url}{path_or_url}"
+        response = self.request_with_backoff(
+            "GET",
+            url,
+            max_retries=max_retries,
+            headers={"Accept": "text/html"},
+            params=params,
+        )
+        response.raise_for_status()
+        return BeautifulSoup(response.text, "html.parser")
+
+    def absolute_url(self, href: str) -> str:
+        if href.startswith("//"):
+            return f"https:{href}"
+        if href.startswith("/"):
+            return f"{self.base_url}{href}"
+        return href
+
+    @staticmethod
+    def _text(node: Tag | None) -> str:
+        return node.get_text(" ", strip=True) if node else ""
+
+    @staticmethod
+    def parse_price(text: str | None) -> int | None:
+        # "987,-", "€ 1.300,- /mnd": dots are thousands separators, cents come after the comma.
+        match = re.search(r"\d[\d.]*", text or "")
+        return int(match.group(0).replace(".", "")) if match else None
 
     @staticmethod
     def jitter_sleep(min_seconds: float, max_seconds: float) -> None:

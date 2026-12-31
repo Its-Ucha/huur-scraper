@@ -24,8 +24,8 @@ sources:
     min_interval_seconds: 1200
     max_retries: 2
     auto_disable_on_block: true
-  - name: rotsvast  
-    mode: ALERT_INGEST
+  - name: rotsvast
+    mode: SCRAPE
     min_interval_seconds: 1200
     max_retries: 2
     auto_disable_on_block: true
